@@ -49,8 +49,9 @@
   },
   "plugins": {
     "updater": {
-      "endpoints": [],
+      "endpoints": ["https://github.com/angelotzj-hub/server-interface-bedrock/releases/latest/download/latest.json"],
       "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDg5N0ZFRjY3MzVFOTRBOUMKUldTY1N1azFaKzkvaVphUU92VEdlNGFaVU84SlBHV3RuL0ZHRk9lVDZ5dnV4ZlBac3N3elZmSUYK"
     }
   }
 }
+

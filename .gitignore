@@ -36,3 +36,16 @@ src-tauri/gen
 *.key.pub
 
 C:\Users\Usuario\.tauri\
+
+# Secretos y claves de firma
+*.key
+*.pem
+.tauri/
+# Servidor: mundos, backups, copias
+/backups/
+/worlds/
+/server-data/
+*.mcworld
+# Logs
+logs/
+*.log
