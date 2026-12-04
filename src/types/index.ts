@@ -181,6 +181,23 @@ export interface ServerStatus {
   last_lines: string[];
 }
 
+export interface PerformanceSettings {
+  view_distance: string;
+  tick_distance: string;
+  max_threads: string;
+}
+
+export interface PerformanceMetrics {
+  pid: number | null;
+  cpu_usage_percent: number | null;
+  memory_bytes: number | null;
+}
+
+export interface PerformanceSettingsSaveResult {
+  settings: PerformanceSettings;
+  backup_path: string;
+}
+
 export interface PlayitStatus {
   is_running: boolean;
   pid?: number;

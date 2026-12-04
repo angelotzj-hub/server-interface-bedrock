@@ -9,6 +9,7 @@ mod console;
 mod curseforge;
 mod database;
 mod models;
+mod performance;
 mod playit;
 mod server;
 mod utils;
@@ -29,6 +30,7 @@ pub fn run() {
         .plugin(tauri_plugin_os::init())
         .manage(server::ServerProcessState::default())
         .manage(playit::PlayitProcessState::default())
+        .manage(performance::PerformanceMonitorState::default())
         .setup(|app| {
             // Initialize database
             if let Err(e) = init_database(app.handle()) {
@@ -49,6 +51,9 @@ pub fn run() {
             get_system_info,
             // Server commands
             server::get_server_status,
+            performance::get_performance_settings,
+            performance::save_performance_settings,
+            performance::get_server_process_metrics,
             server::start_server,
             server::stop_server,
             server::restart_server,

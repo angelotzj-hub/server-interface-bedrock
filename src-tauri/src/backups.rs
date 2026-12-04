@@ -202,7 +202,7 @@ pub async fn delete_backup(app_handle: AppHandle, backup_id: String) -> Result<b
         let backup_path = PathBuf::from(&backup.backup_path);
 
         if backup_path.exists() {
-            std::fs::remove_dir_all(&backup_path).map_err(|e| e.to_string())?;
+            remove_backup_path(&backup_path).map_err(|e| e.to_string())?;
         }
 
         crate::database::delete_backup(&app_handle, &backup_id).map_err(|e| e.to_string())?;
@@ -212,6 +212,14 @@ pub async fn delete_backup(app_handle: AppHandle, backup_id: String) -> Result<b
         Ok(true)
     } else {
         Err("Backup not found".to_string())
+    }
+}
+
+fn remove_backup_path(path: &std::path::Path) -> std::io::Result<()> {
+    if path.is_file() {
+        std::fs::remove_file(path)
+    } else {
+        std::fs::remove_dir_all(path)
     }
 }
 
@@ -311,6 +319,31 @@ pub struct BackupVerificationResult {
     pub file_count: usize,
     pub is_complete: bool,
     pub errors: Vec<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::remove_backup_path;
+
+    #[test]
+    fn removes_file_and_directory_backups() {
+        let root = std::env::temp_dir().join(format!(
+            "server-bedrock-backup-delete-test-{}",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let file = root.join("server.properties.bak");
+        std::fs::write(&file, "server-name=test").unwrap();
+        remove_backup_path(&file).unwrap();
+        assert!(!file.exists());
+
+        let directory = root.join("world-backup");
+        std::fs::create_dir_all(&directory).unwrap();
+        std::fs::write(directory.join("level.dat"), "test").unwrap();
+        remove_backup_path(&directory).unwrap();
+        assert!(!directory.exists());
+        std::fs::remove_dir(&root).unwrap();
+    }
 }
 
 #[tauri::command]

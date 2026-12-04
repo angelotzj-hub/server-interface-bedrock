@@ -48,6 +48,14 @@ Fecha de revisión: 2026-12-04.
 - Vite avisa que un import dinámico de `@tauri-apps/api/core` no separará un chunk. Tauri también avisa que el identificador de bundle termina en `.app` (recomendación para macOS).
 - Durante la automatización no se pudo habilitar Computer Use en la sesión desatendida; los botones de cambio/desinstalación se probaron en el WebView2 local y los diálogos `confirm` se aceptaron por CDP. No se afirma prueba manual de escritorio.
 
+## Rendimiento — implementado, no validado en servidor real
+
+- La pestaña usa `sysinfo` para obtener CPU, memoria y PID del proceso correspondiente al ejecutable configurado; refresca métricas cada 1,5 s y jugadores cada 5 s.
+- La edición de `view-distance` (5–32), `tick-distance` (4–12) y `max-threads` (0–256) valida en frontend y backend. El guardado crea y registra un backup de `server.properties` antes de reemplazarlo, conserva comentarios/otras propiedades y muestra la ruta del backup. La UI avisa que hace falta reiniciar.
+- Verificado por código: `cargo check`, `cargo test --lib` (18/18), `cargo fmt --check` y `npm run build`.
+- No verificado en ejecución: visualización de CPU/RAM mientras Bedrock está activo, conteo/lista de jugadores desde una sesión real, creación de backup y guardado de propiedades. No se modificó el servidor productivo.
+- El ping opcional a 8.8.8.8 y Playit no se implementó.
+
 ## Artefactos finales
 
 - EXE: `C:\Users\Usuario\Documents\TONANZI-DEV\src-tauri\target\release\server-bedrock-interface.exe` — 24,453,632 bytes.

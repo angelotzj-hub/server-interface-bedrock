@@ -38,3 +38,11 @@ Servidor configurado: `C:\Users\Usuario\Downloads\bedrock-server-1.26.66.11231`
 - Arranque: readiness de 15 s, error con últimas líneas/código, registro persistente y parser testeable; se esperó la salida del proceso al detener para recoger su código.
 - Mundos: el arranque sincroniza la lista con el servidor configurado; Worlds incorpora acción para cambiar mundo con confirmación y mensajes de resultado/avisos.
 - Formato y validaciones: `cargo fmt` aplicado; se repitieron tests, build frontend y build de Release/MSI/NSIS.
+
+## Pestaña Rendimiento
+
+- Implementada en el menú: CPU y RAM del proceso detectado con `sysinfo`, PID, y lista/conteo de jugadores actualizados en vivo.
+- Incluye editor para `view-distance`, `tick-distance` y `max-threads`; valida rangos en UI y backend, preserva comentarios y otras propiedades, crea y registra una copia de `server.properties` antes de guardar y avisa que se requiere reiniciar.
+- Validación de código: `cargo fmt --check`, `cargo check`, `cargo test --lib` (18/18) y `npm run build` pasan.
+- No se ha probado la lectura de métricas en vivo ni el guardado/restauración de ajustes contra el servidor real. No se editaron sus propiedades durante esta implementación.
+- El ping opcional a 8.8.8.8 y al túnel Playit no está implementado.

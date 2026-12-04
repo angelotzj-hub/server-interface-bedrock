@@ -15,6 +15,7 @@ import { SettingsPage } from './pages/SettingsPage';
 import { CurseForgePage } from './pages/CurseForgePage';
 import { PackTestPage } from './pages/PackTestPage';
 import { MigrationPage } from './pages/MigrationPage';
+import { PerformancePage } from './pages/PerformancePage';
 import { ToastContainer } from './components/ToastContainer';
 import type { AppConfig, ServerStatus, PlayitStatus, AddonInfo, WorldInfo, BackupInfo, ConsoleLog } from './types';
 import './styles/globals.css';
@@ -201,6 +202,8 @@ function App() {
     switch (activePage) {
       case 'dashboard':
         return <Dashboard />;
+      case 'performance':
+        return <PerformancePage />;
       case 'addons':
         return <AddonsPage />;
       case 'worlds':
