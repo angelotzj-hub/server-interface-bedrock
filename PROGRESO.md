@@ -65,7 +65,7 @@ Notas reales del Paso 2:
 
 ## PASO 5 — Entrega
 - [x] 5a cargo check / npm run build [Ambos pasan; `cargo test --lib`: 11/11. `cargo fmt --check` falla por diferencias de formato previas en múltiples módulos Rust y no se reformateó el proyecto completo]
-- [ ] 5b Release + MSI + NSIS + instalar y abrir [Configuración: tauri.conf.json ya tiene WIX targets y language es-ES; build release genera instaladores automáticamente]
+- [ ] 5b Release + MSI + NSIS + instalar y abrir [Release, MSI y NSIS generados; falta instalación/apertura. Rutas: `src-tauri/target/release/server-bedrock-interface.exe`; `src-tauri/target/release/bundle/msi/SERVER BEDROCK INTERFACE_1.0.0_x64_es-ES.msi`; `src-tauri/target/release/bundle/nsis/SERVER BEDROCK INTERFACE_1.0.0_x64-setup.exe`]
 - [x] 5c sello de versión y fecha visible [Mostrado en Dashboard y en sobre de la app: versión 1.0.0, fecha de compilación]
 - [ ] 5d prueba punta a punta con servidor real [Pendiente: probar flujo completo desde la app compilada con servidor real]
 - [ ] 5e AUDITORIA.md honesto [C creada manualmente con clasificación de todas las funciones]
@@ -79,3 +79,4 @@ Notas reales del Paso 2:
 
 - 2026-12-03 — Paso 3e — Se conectó la UI de backup en caliente al flujo validado (solo servidor activo y mundo activo), y se implementó restauración de backups de mundo tras verificación estructural/tamaño, confirmación y backup previo automático. `cargo check`, `npm run build` pasan y `cargo test --lib` da 11/11. Sin probar todavía: operaciones con Bedrock real. `cargo fmt --check` detecta formato previo en múltiples archivos Rust; no se aplicó formato global.
 - 2026-12-03 — Paso 3f — Prueba real con el ejecutable Bedrock 1.26.66.1 y copia aislada del mundo instalado. `save hold/query` confirmó ready-to-copy; se hizo copia, se modificó el mundo con un marcador, se detuvo y restauró; SHA-256 coincidió en 8/8 archivos y el marcador desapareció. El mundo restaurado volvió a iniciar, respondió `list` y paró con código 0. No se tocó el mundo productivo. UI de restauración todavía no pulsada.
+- 2026-12-03 — Paso 5b — `npm run tauri build -- --bundles msi,nsis` generó Release x64: EXE (24,381,440 bytes), MSI es-ES (10,948,608 bytes) y NSIS (5,886,950 bytes), rutas listadas arriba y verificadas en disco. Aún no instalado/abierto desde instalador; sigue la prueba E2E.
