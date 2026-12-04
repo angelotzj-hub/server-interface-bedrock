@@ -1,0 +1,11 @@
+{
+  "version": "1.0.0",
+  "notes": "Release inicial",
+  "pub_date": "2026-12-04T00:00:00Z",
+  "platforms": {
+    "windows-x86_64": {
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVTY1N1azFaKzkvaWVkRkswU2lpTDBCKzhINVdJZXQxV0xCWUVUSmxOdysrSmxCUFhEQzNFeTArN01CTHBiRDRla0JDM3dpd0xMUTdLL2hrQjZQWFdCdzNjRWdiNEI3NUFFPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk2NDE0ODcwCWZpbGU6U0VSVkVSIEJFRFJPQ0sgSU5URVJGQUNFXzEuMC4wX3g2NC1zZXR1cC5leGUJdmVyc2lvbjoxLjAuMAo0dWlUczFpRERpRS9ways4UkkyZGxORm1mRVJZcG5LYlJwVjFUWFMzbm9pWUxQSzk3eUdUbHZGd1hlSjZIM2pYWWtjcElrbHhSRWRhekd0WlUreUVDdz09Cg==",
+      "url": "https://github.com/angelotzj-hub/server-interface-bedrock/releases/download/v1.0.0/SERVER.BEDROCK.INTERFACE_1.0.0_x64-setup.exe"
+    }
+  }
+}
