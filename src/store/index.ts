@@ -241,13 +241,13 @@ export const useAppStore = create<AppState>()(
         set({ playitStatus: status });
       },
       detectPlayit: async (serverPath: string) => {
-        return await invokeAction('detect_playit', { server_path: serverPath });
+        return await invokeAction('detect_playit', { serverPath });
       },
       getTunnelInfo: async () => {
         return await invokeAction('get_tunnel_info');
       },
       updatePlayitConfig: async (executablePath: string) => {
-        await invokeAction('update_playit_config_cmd', { executable_path: executablePath });
+        await invokeAction('update_playit_config_cmd', { executablePath });
       },
       
       // Addons
@@ -256,25 +256,25 @@ export const useAppStore = create<AppState>()(
         addons: typeof addons === 'function' ? addons(state.addons) : addons 
       })),
       installAddon: async (filePath: string) => {
-        return await invokeAction('install_addon', { file_path: filePath });
+        return await invokeAction('install_addon', { filePath });
       },
       uninstallAddon: async (addonId: string, createBackup: boolean) => {
-        return await invokeAction<boolean>('uninstall_addon', { addon_id: addonId, create_backup: createBackup });
+        return await invokeAction<boolean>('uninstall_addon', { addonId, createBackup });
       },
       activateAddon: async (addonId: string) => {
-        return await invokeAction<AddonInfo>('activate_addon', { addon_id: addonId });
+        return await invokeAction<AddonInfo>('activate_addon', { addonId });
       },
       deactivateAddon: async (addonId: string) => {
-        return await invokeAction<AddonInfo>('deactivate_addon', { addon_id: addonId });
+        return await invokeAction<AddonInfo>('deactivate_addon', { addonId });
       },
       analyzeAddon: async (filePath: string) => {
-        return await invokeAction('analyze_addon', { file_path: filePath });
+        return await invokeAction('analyze_addon', { filePath });
       },
       importAddonFiles: async (filePaths: string[]) => {
-        return await invokeAction<any[]>('import_addon_files', { file_paths: filePaths });
+        return await invokeAction<any[]>('import_addon_files', { filePaths });
       },
       checkDependencies: async (addonId: string) => {
-        return await invokeAction('check_dependencies', { addon_id: addonId });
+        return await invokeAction('check_dependencies', { addonId });
       },
       scanAddonsDirectory: async () => {
         return await invokeAction<AddonInfo[]>('scan_addons_directory');
@@ -289,16 +289,16 @@ export const useAppStore = create<AppState>()(
       setAddonActive: async (uuid: string, addonType: string, active: boolean, worldName?: string) => {
         return await invokeAction<boolean>('set_addon_active_cmd', {
           uuid,
-          addon_type: addonType,
+          addonType,
           active,
-          world_name: worldName ?? null,
+          worldName: worldName ?? null,
         });
       },
       listAddonTrash: async () => {
         return await invokeAction<TrashEntry[]>('list_addon_trash_cmd');
       },
       restoreAddonTrash: async (trashPath: string) => {
-        return await invokeAction<boolean>('restore_addon_trash_cmd', { trash_path: trashPath });
+        return await invokeAction<boolean>('restore_addon_trash_cmd', { trashPath });
       },
       
       // CurseForge
@@ -307,17 +307,17 @@ export const useAppStore = create<AppState>()(
       curseforgeSearchMods: async (query?: string, categoryId?: number, gameVersion?: string, pageSize?: number, index?: number) => {
         return await invokeAction<CurseForgeSearchResult>('curseforge_search_mods', {
           query,
-          category_id: categoryId,
-          game_version: gameVersion,
-          page_size: pageSize,
+          categoryId,
+          gameVersion,
+          pageSize,
           index,
         });
       },
       curseforgeGetMod: async (modId: number) => {
-        return await invokeAction<CurseForgeMod>('curseforge_get_mod', { mod_id: modId });
+        return await invokeAction<CurseForgeMod>('curseforge_get_mod', { modId });
       },
       curseforgeDownloadMod: async (modId: number, fileId: number) => {
-        return await invokeAction('curseforge_download_mod', { mod_id: modId, file_id: fileId });
+        return await invokeAction('curseforge_download_mod', { modId, fileId });
       },
       
       // Pack Test Environment
@@ -336,7 +336,7 @@ export const useAppStore = create<AppState>()(
         return await invokeAction<MigrationResult>('run_addon_migration', { config });
       },
       previewAddonMigration: async (serverPath: string) => {
-        return await invokeAction<MigratedAddon[]>('preview_addon_migration', { server_path: serverPath });
+        return await invokeAction<MigratedAddon[]>('preview_addon_migration', { serverPath });
       },
       
       // Worlds
@@ -347,28 +347,30 @@ export const useAppStore = create<AppState>()(
       activeWorld: null,
       setActiveWorld: (world) => set({ activeWorld: world }),
       createWorldBackup: async (worldId: string) => {
-        return await invokeAction('create_world_backup', { world_id: worldId });
+        return await invokeAction('create_world_backup', { worldId });
       },
       createHoldBackup: async (worldId: string) => {
-        return await invokeAction<BackupInfo>('create_hold_backup', { world_id: worldId });
+        return await invokeAction<BackupInfo>('create_hold_backup', { worldId });
       },
       restoreWorldBackup: async (backupId: string) => {
-        return await invokeAction<WorldOperationResult>('restore_world_backup', { backup_id: backupId });
+        return await invokeAction<WorldOperationResult>('restore_world_backup', { backupId });
       },
       deleteWorldBackup: async (backupId: string) => {
-        return await invokeAction<boolean>('delete_world_backup', { backup_id: backupId });
+        return await invokeAction<boolean>('delete_world_backup', { backupId });
       },
       getWorldDetails: async (worldId: string) => {
-        return await invokeAction('get_world_details', { world_id: worldId });
+        return await invokeAction('get_world_details', { worldId });
       },
       openWorldFolder: async (worldId: string) => {
-        return await invokeAction<boolean>('open_world_folder', { world_id: worldId });
+        return await invokeAction<boolean>('open_world_folder', { worldId });
       },
       scanWorlds: async () => {
-        return await invokeAction<WorldInfo[]>('scan_worlds');
+        const worlds = await invokeAction<WorldInfo[]>('scan_worlds');
+        set({ worlds });
+        return worlds;
       },
       setWorldActive: async (worldId: string, restart?: boolean) => {
-        return await invokeAction<WorldOperationResult>('set_world_active', { world_id: worldId, restart: restart ?? true });
+        return await invokeAction<WorldOperationResult>('set_world_active', { worldId, restart: restart ?? true });
       },
       importMcworld: async (path: string, name: string, mode: string) => {
         return await invokeAction<WorldOperationResult>('import_mcworld', { path, name, mode });
@@ -388,19 +390,19 @@ export const useAppStore = create<AppState>()(
         return backups;
       },
       createBackup: async (name: string, backupType: string, sourcePath: string) => {
-        return await invokeAction('create_backup', { name, backup_type: backupType, source_path: sourcePath });
+        return await invokeAction('create_backup', { name, backupType, sourcePath });
       },
       restoreBackup: async (backupId: string, targetPath?: string) => {
-        return await invokeAction<WorldOperationResult>('restore_backup', { backup_id: backupId, target_path: targetPath });
+        return await invokeAction<WorldOperationResult>('restore_backup', { backupId, targetPath });
       },
       deleteBackup: async (backupId: string) => {
-        return await invokeAction<boolean>('delete_backup', { backup_id: backupId });
+        return await invokeAction<boolean>('delete_backup', { backupId });
       },
       getBackupDetails: async (backupId: string) => {
-        return await invokeAction('get_backup_details', { backup_id: backupId });
+        return await invokeAction('get_backup_details', { backupId });
       },
       verifyBackup: async (backupId: string) => {
-        return await invokeAction<BackupVerificationResult>('verify_backup', { backup_id: backupId });
+        return await invokeAction<BackupVerificationResult>('verify_backup', { backupId });
       },
       createFullBackup: async () => {
         return await invokeAction('create_full_backup');
@@ -439,19 +441,19 @@ export const useAppStore = create<AppState>()(
         }
       },
       kickPlayer: async (playerName: string) => {
-        return await invokeAction<boolean>('kick_player', { player_name: playerName });
+        return await invokeAction<boolean>('kick_player', { playerName });
       },
       opPlayer: async (playerName: string) => {
-        return await invokeAction<boolean>('op_player', { player_name: playerName });
+        return await invokeAction<boolean>('op_player', { playerName });
       },
       deopPlayer: async (playerName: string) => {
-        return await invokeAction<boolean>('deop_player', { player_name: playerName });
+        return await invokeAction<boolean>('deop_player', { playerName });
       },
       allowlistAdd: async (playerName: string) => {
-        return await invokeAction<boolean>('allowlist_add', { player_name: playerName });
+        return await invokeAction<boolean>('allowlist_add', { playerName });
       },
       allowlistRemove: async (playerName: string) => {
-        return await invokeAction<boolean>('allowlist_remove', { player_name: playerName });
+        return await invokeAction<boolean>('allowlist_remove', { playerName });
       },
       allowlistList: async () => {
         return await invokeAction<string[]>('allowlist_list');
@@ -460,10 +462,10 @@ export const useAppStore = create<AppState>()(
         return await invokeAction<boolean>('allowlist_reload');
       },
       blocklistAdd: async (playerName: string) => {
-        return await invokeAction<boolean>('blocklist_add', { player_name: playerName });
+        return await invokeAction<boolean>('blocklist_add', { playerName });
       },
       blocklistRemove: async (playerName: string) => {
-        return await invokeAction<boolean>('blocklist_remove', { player_name: playerName });
+        return await invokeAction<boolean>('blocklist_remove', { playerName });
       },
       blocklistList: async () => {
         return await invokeAction<string[]>('blocklist_list');
@@ -498,7 +500,7 @@ export const useAppStore = create<AppState>()(
         return await invokeAction<string | null>('select_server_directory');
       },
       selectFile: async (filterName?: string, filterExtensions?: string, title?: string) => {
-        return await invokeAction<string | null>('select_file', { filter_name: filterName, filter_extensions: filterExtensions, title });
+        return await invokeAction<string | null>('select_file', { filterName, filterExtensions, title });
       },
       selectAddonFiles: async () => {
         return await invokeAction<string[]>('select_addon_files');

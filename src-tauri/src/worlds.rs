@@ -224,15 +224,19 @@ async fn wait_for_save_state(
     timeout: Duration,
 ) -> Option<bool> {
     let start = Instant::now();
+    let mut checked_seq = from_seq;
     loop {
         let seq = state.output_seq.load(Ordering::SeqCst);
-        if seq > from_seq {
-            let last = state.last_lines.lock().unwrap().back().cloned();
-            if let Some(line) = last {
+        if seq > checked_seq {
+            let lines: Vec<String> = state.last_lines.lock().unwrap().iter().cloned().collect();
+            let new_count = (seq - checked_seq).min(lines.len() as u64) as usize;
+            let first_new = lines.len().saturating_sub(new_count);
+            for line in lines.iter().skip(first_new) {
                 if let Some(ready) = classify_save_query_line(&line) {
                     return Some(ready);
                 }
             }
+            checked_seq = seq;
         }
         if start.elapsed() >= timeout {
             return None;
@@ -1138,5 +1142,23 @@ mod world_tests {
         );
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn save_query_response_is_not_lost_when_followed_by_file_summary() {
+        let state = ServerProcessState::default();
+        {
+            let mut lines = state.last_lines.lock().unwrap();
+            lines.push_back(
+                "[INFO] Data saved. Files are now ready to be copied.".to_string(),
+            );
+            lines.push_back("world/db/CURRENT:16".to_string());
+        }
+        state.output_seq.store(2, Ordering::SeqCst);
+
+        assert_eq!(
+            wait_for_save_state(&state, 0, Duration::from_secs(1)).await,
+            Some(true)
+        );
     }
 }

@@ -110,7 +110,7 @@ export function SettingsPage() {
   const detectPlayitInPath = async (serverPath: string): Promise<{ found: boolean; path: string; is_authenticated: boolean; config_exists: boolean }> => {
     try {
       const { invoke } = await import('@tauri-apps/api/core');
-      return await invoke('detect_playit', { server_path: serverPath });
+      return await invoke('detect_playit', { serverPath });
     } catch (error) {
       return { found: false, path: '', is_authenticated: false, config_exists: false };
     }
@@ -135,7 +135,7 @@ export function SettingsPage() {
 
       // Update playit config
       const { invoke } = await import('@tauri-apps/api/core');
-      await invoke('update_playit_config_cmd', { executable_path: playitPath });
+      await invoke('update_playit_config_cmd', { executablePath: playitPath });
 
       alert('Configuración guardada correctamente');
     } catch (error) {
