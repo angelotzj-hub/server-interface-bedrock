@@ -122,8 +122,7 @@ pub async fn install_addon(
     file_path: String,
 ) -> Result<ImportResult, String> {
     let dir = server_dir(&app_handle)?;
-    let results =
-        install_addon_archive(Path::new(&file_path), &dir).map_err(|e| e.to_string())?;
+    let results = install_addon_archive(Path::new(&file_path), &dir).map_err(|e| e.to_string())?;
 
     for result in &results {
         if let Some(addon) = &result.addon {
@@ -133,11 +132,12 @@ pub async fn install_addon(
     }
 
     let mut aggregated = aggregate(results);
-    if let Some(saved) = aggregated
-        .addon
-        .as_ref()
-        .and_then(|a| get_all_addons(&app_handle).ok()?.into_iter().find(|x| x.uuid == a.uuid))
-    {
+    if let Some(saved) = aggregated.addon.as_ref().and_then(|a| {
+        get_all_addons(&app_handle)
+            .ok()?
+            .into_iter()
+            .find(|x| x.uuid == a.uuid)
+    }) {
         aggregated.addon = Some(saved);
     }
     Ok(aggregated)
@@ -348,7 +348,9 @@ async fn set_addon_active_internal(
 pub async fn list_installed_addons(app_handle: AppHandle) -> Result<Vec<InstalledAddon>, String> {
     let dir = server_dir(&app_handle)?;
     // Allow the webview to display pack_icon.png files from the server folder.
-    let _ = app_handle.asset_protocol_scope().allow_directory(&dir, true);
+    let _ = app_handle
+        .asset_protocol_scope()
+        .allow_directory(&dir, true);
     Ok(scan_installed_addons(&dir))
 }
 

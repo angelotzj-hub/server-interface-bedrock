@@ -236,14 +236,31 @@ export const useAppStore = create<AppState>()(
           const status = await invokeAction<ServerStatus>('get_server_status');
           set({ serverStatus: status });
         } catch (error) {
-          const current = get();
-          reportServerActionError(
-            'iniciar',
-            error,
-            current.serverStatus,
-            (status) => set({ serverStatus: status }),
-            current.addNotification,
-          );
+          const message = error instanceof Error ? error.message : String(error);
+          try {
+            const status = await invokeAction<ServerStatus>('get_server_status');
+            set({
+              serverStatus: {
+                ...status,
+                last_error: message,
+                error_hint: message,
+              },
+            });
+            get().addNotification({
+              type: 'error',
+              title: 'Error al iniciar el servidor',
+              message,
+            });
+          } catch (statusError) {
+            const current = get();
+            reportServerActionError(
+              'iniciar',
+              `${message}\nNo se pudo actualizar el estado: ${String(statusError)}`,
+              current.serverStatus,
+              (serverStatus) => set({ serverStatus }),
+              current.addNotification,
+            );
+          }
         }
       },
       stopServer: async () => {

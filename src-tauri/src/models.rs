@@ -61,10 +61,7 @@ pub struct ManifestHeader {
     pub uuid: String,
     #[serde(default, deserialize_with = "deserialize_flexible_version")]
     pub version: Vec<u32>,
-    #[serde(
-        default,
-        deserialize_with = "deserialize_optional_flexible_version"
-    )]
+    #[serde(default, deserialize_with = "deserialize_optional_flexible_version")]
     pub min_engine_version: Option<Vec<u32>>,
 }
 

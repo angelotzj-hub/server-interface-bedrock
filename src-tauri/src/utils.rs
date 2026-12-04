@@ -80,7 +80,11 @@ pub fn extract_zip_safe(zip_path: &Path, dest_dir: &Path) -> Result<Vec<PathBuf>
         }
 
         #[cfg(unix)]
-        if entry.unix_mode().map(|m| m & 0o170000 == 0o120000).unwrap_or(false) {
+        if entry
+            .unix_mode()
+            .map(|m| m & 0o170000 == 0o120000)
+            .unwrap_or(false)
+        {
             anyhow::bail!("Enlace simbólico no permitido en ZIP: {}", raw_name);
         }
 
@@ -448,7 +452,11 @@ fn read_pack_ids(path: &Path) -> Vec<String> {
         return Vec::new();
     };
     arr.iter()
-        .filter_map(|v| v.get("pack_id").and_then(|x| x.as_str()).map(str::to_string))
+        .filter_map(|v| {
+            v.get("pack_id")
+                .and_then(|x| x.as_str())
+                .map(str::to_string)
+        })
         .collect()
 }
 
@@ -634,10 +642,7 @@ pub fn install_addon_archive(file_path: &Path, server_dir: &Path) -> Result<Vec<
             }
 
             let version = version_vec_to_string(&manifest.header.version);
-            let pack_dir = manifest_path
-                .parent()
-                .unwrap_or(&temp_dir)
-                .to_path_buf();
+            let pack_dir = manifest_path.parent().unwrap_or(&temp_dir).to_path_buf();
             let fallback_name = pack_dir
                 .file_name()
                 .and_then(|n| n.to_str())
@@ -664,7 +669,8 @@ pub fn install_addon_archive(file_path: &Path, server_dir: &Path) -> Result<Vec<
                         .to_string(),
                 );
             }
-            if let (Some(min), Some(server)) = (&manifest.header.min_engine_version, &server_version)
+            if let (Some(min), Some(server)) =
+                (&manifest.header.min_engine_version, &server_version)
             {
                 if version_vec_gt(min, server) {
                     warnings.push(format!(
@@ -690,34 +696,34 @@ pub fn install_addon_archive(file_path: &Path, server_dir: &Path) -> Result<Vec<
                 let root = server_dir.join(root_name);
                 fs::create_dir_all(&root)?;
 
-                let destination = if let Some(existing) = find_folder_by_uuid(&root, &manifest.header.uuid)
-                {
-                    if let Some(old_manifest) = find_manifest_files(&existing)
-                        .unwrap_or_default()
-                        .iter()
-                        .find_map(|m| parse_manifest(m).ok())
-                    {
-                        let old_version = version_vec_to_string(&old_manifest.header.version);
-                        if !old_version.is_empty() && old_version != version {
-                            warnings.push(format!(
-                                "Actualizado de la versión {} a {}",
-                                old_version, version
-                            ));
+                let destination =
+                    if let Some(existing) = find_folder_by_uuid(&root, &manifest.header.uuid) {
+                        if let Some(old_manifest) = find_manifest_files(&existing)
+                            .unwrap_or_default()
+                            .iter()
+                            .find_map(|m| parse_manifest(m).ok())
+                        {
+                            let old_version = version_vec_to_string(&old_manifest.header.version);
+                            if !old_version.is_empty() && old_version != version {
+                                warnings.push(format!(
+                                    "Actualizado de la versión {} a {}",
+                                    old_version, version
+                                ));
+                            }
                         }
-                    }
-                    if existing.exists() {
-                        fs::remove_dir_all(&existing)?;
-                    }
-                    existing
-                } else {
-                    let mut candidate = root.join(&folder_base);
-                    let mut n = 2;
-                    while candidate.exists() {
-                        candidate = root.join(format!("{}_{}", folder_base, n));
-                        n += 1;
-                    }
-                    candidate
-                };
+                        if existing.exists() {
+                            fs::remove_dir_all(&existing)?;
+                        }
+                        existing
+                    } else {
+                        let mut candidate = root.join(&folder_base);
+                        let mut n = 2;
+                        while candidate.exists() {
+                            candidate = root.join(format!("{}_{}", folder_base, n));
+                            n += 1;
+                        }
+                        candidate
+                    };
 
                 copy_dir_all(&pack_dir, &destination)?;
                 final_folder = destination.to_string_lossy().to_string();
@@ -839,10 +845,7 @@ pub fn scan_installed_addons(server_dir: &Path) -> Vec<InstalledAddon> {
         }
     }
 
-    let (cur_bp, cur_rp) = world_json
-        .get(&current_world)
-        .cloned()
-        .unwrap_or_default();
+    let (cur_bp, cur_rp) = world_json.get(&current_world).cloned().unwrap_or_default();
 
     let scans = [
         ("behavior_packs", "behavior_pack"),
@@ -1000,9 +1003,7 @@ pub fn scan_installed_addons(server_dir: &Path) -> Vec<InstalledAddon> {
                 active_in_current: cur_bp.contains(uuid) || cur_rp.contains(uuid),
                 installed: false,
                 broken: true,
-                problem: Some(
-                    "Está activado en un mundo pero su carpeta ya no existe".to_string(),
-                ),
+                problem: Some("Está activado en un mundo pero su carpeta ya no existe".to_string()),
                 duplicate_uuid: false,
                 dependencies: Vec::new(),
                 min_engine_version: None,
@@ -1040,9 +1041,10 @@ pub fn set_installed_addon_active(
         .unwrap_or_else(|| "1.0.0".to_string());
 
     // Small backup of the JSONs only (toggling is reversible).
-    let backup_dir = get_backups_dir()
-        .join("addons")
-        .join(format!("activate_{}", chrono::Utc::now().format("%Y%m%d_%H%M%S")));
+    let backup_dir = get_backups_dir().join("addons").join(format!(
+        "activate_{}",
+        chrono::Utc::now().format("%Y%m%d_%H%M%S")
+    ));
     let _ = fs::create_dir_all(&backup_dir);
     for file in ["world_behavior_packs.json", "world_resource_packs.json"] {
         let src = world_dir.join(file);
@@ -1103,7 +1105,10 @@ pub fn move_addon_to_trash(folder: &Path, uuid: &str) -> Result<PathBuf> {
         "original_path": folder.to_string_lossy(),
         "deleted_at": chrono::Utc::now().to_rfc3339(),
     });
-    let meta_path = root.join(format!("{}.meta.json", dest.file_name().unwrap().to_string_lossy()));
+    let meta_path = root.join(format!(
+        "{}.meta.json",
+        dest.file_name().unwrap().to_string_lossy()
+    ));
     fs::write(meta_path, serde_json::to_string_pretty(&meta)?)?;
 
     Ok(dest)
@@ -1162,10 +1167,7 @@ pub fn list_addon_trash() -> Vec<TrashEntry> {
 pub fn restore_addon_from_trash(trash_path: &Path) -> Result<()> {
     let meta_path = trash_path.with_file_name(format!(
         "{}.meta.json",
-        trash_path
-            .file_name()
-            .unwrap_or_default()
-            .to_string_lossy()
+        trash_path.file_name().unwrap_or_default().to_string_lossy()
     ));
     let content = fs::read_to_string(&meta_path)?;
     let meta: serde_json::Value = serde_json::from_str(&content)?;
@@ -1470,9 +1472,15 @@ mod addon_tests {
         make_zip(
             &archive,
             &[
-                ("BP/manifest.json", &manifest(&bp_uuid, "1.0.0", "data", "pack.name")),
+                (
+                    "BP/manifest.json",
+                    &manifest(&bp_uuid, "1.0.0", "data", "pack.name"),
+                ),
                 ("BP/texts/en_US.lang", "pack.name=Mi Pack de Prueba\n"),
-                ("RP/manifest.json", &manifest(&rp_uuid, "1.0.0", "resources", "pack.name")),
+                (
+                    "RP/manifest.json",
+                    &manifest(&rp_uuid, "1.0.0", "resources", "pack.name"),
+                ),
                 ("RP/texts/en_US.lang", "pack.name=Mi Pack de Prueba\n"),
                 ("Stray/readme.txt", "contenido extra en la raiz"),
             ],
@@ -1480,8 +1488,18 @@ mod addon_tests {
 
         let results = install_addon_archive(&archive, &server).unwrap();
         assert_eq!(results.iter().filter(|r| r.success).count(), 2);
-        assert!(server.join("behavior_packs").join("Mi Pack de Prueba").exists());
-        assert!(server.join("resource_packs").join("Mi Pack de Prueba").exists());
+        assert!(
+            server
+                .join("behavior_packs")
+                .join("Mi Pack de Prueba")
+                .exists()
+        );
+        assert!(
+            server
+                .join("resource_packs")
+                .join("Mi Pack de Prueba")
+                .exists()
+        );
 
         let bp_json = fs::read_to_string(world.join("world_behavior_packs.json")).unwrap();
         assert!(bp_json.contains(&bp_uuid));
@@ -1498,20 +1516,40 @@ mod addon_tests {
         make_zip(
             &update,
             &[
-                ("BP/manifest.json", &manifest(&bp_uuid, "1.0.1", "data", "pack.name")),
+                (
+                    "BP/manifest.json",
+                    &manifest(&bp_uuid, "1.0.1", "data", "pack.name"),
+                ),
                 ("BP/texts/en_US.lang", "pack.name=Mi Pack de Prueba\n"),
-                ("RP/manifest.json", &manifest(&rp_uuid, "1.0.1", "resources", "pack.name")),
+                (
+                    "RP/manifest.json",
+                    &manifest(&rp_uuid, "1.0.1", "resources", "pack.name"),
+                ),
                 ("RP/texts/en_US.lang", "pack.name=Mi Pack de Prueba\n"),
             ],
         );
         let updated = install_addon_archive(&update, &server).unwrap();
-        let warnings: String = updated.iter().flat_map(|r| r.warnings.clone()).collect::<Vec<_>>().join(" | ");
+        let warnings: String = updated
+            .iter()
+            .flat_map(|r| r.warnings.clone())
+            .collect::<Vec<_>>()
+            .join(" | ");
         assert!(warnings.contains("1.0.0"));
         assert!(warnings.contains("1.0.1"));
-        assert_eq!(fs::read_dir(server.join("behavior_packs")).unwrap().count(), 1);
-        assert_eq!(fs::read_dir(server.join("resource_packs")).unwrap().count(), 1);
+        assert_eq!(
+            fs::read_dir(server.join("behavior_packs")).unwrap().count(),
+            1
+        );
+        assert_eq!(
+            fs::read_dir(server.join("resource_packs")).unwrap().count(),
+            1
+        );
         let bp_json = fs::read_to_string(world.join("world_behavior_packs.json")).unwrap();
-        assert!(bp_json.contains("1,\n      0,\n      1") || bp_json.contains("[1, 0, 1]") || bp_json.contains("1, 0, 1"));
+        assert!(
+            bp_json.contains("1,\n      0,\n      1")
+                || bp_json.contains("[1, 0, 1]")
+                || bp_json.contains("1, 0, 1")
+        );
 
         // Bad archives: no manifest and corrupt zip.
         let no_manifest = root.join("nomanifest.zip");
@@ -1556,9 +1594,21 @@ mod real_server_tests {
         let addons = scan_installed_addons(server);
         let ok = addons.iter().filter(|a| !a.broken).count();
         let broken = addons.iter().filter(|a| a.broken).count();
-        for b in addons.iter().filter(|a| a.broken) { eprintln!("ROTO: {} -> {:?}", b.folder_name, b.problem); }
-        eprintln!("packs detectados: {} (validos {}, con manifest invalido {})", addons.len(), ok, broken);
-        let named: Vec<_> = addons.iter().filter(|a| !a.broken).take(5).map(|a| format!("{} {}", a.name, a.version)).collect();
+        for b in addons.iter().filter(|a| a.broken) {
+            eprintln!("ROTO: {} -> {:?}", b.folder_name, b.problem);
+        }
+        eprintln!(
+            "packs detectados: {} (validos {}, con manifest invalido {})",
+            addons.len(),
+            ok,
+            broken
+        );
+        let named: Vec<_> = addons
+            .iter()
+            .filter(|a| !a.broken)
+            .take(5)
+            .map(|a| format!("{} {}", a.name, a.version))
+            .collect();
         eprintln!("ejemplos: {:?}", named);
         assert!(ok > 10, "deberia detectar los packs reales del servidor");
     }

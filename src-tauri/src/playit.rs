@@ -171,8 +171,7 @@ pub async fn get_playit_status(
 ) -> Result<PlayitStatus, String> {
     let config = get_playit_config(&app_handle).map_err(|e| e.to_string())?;
     let configured = configured_playit_path(&app_handle);
-    let executable_detected =
-        !configured.trim().is_empty() && Path::new(&configured).exists();
+    let executable_detected = !configured.trim().is_empty() && Path::new(&configured).exists();
 
     let pid = *state.pid.lock().unwrap();
     let process_started = pid
@@ -462,7 +461,9 @@ pub async fn detect_playit(
             .unwrap_or_default()
             .join("playit_gg")
             .join("playit.toml"),
-        crate::utils::get_local_app_data().join("playit").join("config.yaml"),
+        crate::utils::get_local_app_data()
+            .join("playit")
+            .join("config.yaml"),
     ];
 
     for config_path in &config_paths {
@@ -606,7 +607,8 @@ fn parse_playit_line(h: &Handles, line: &str) {
         }
     }
 
-    if lower.contains("account_status=") && (lower.contains("verified") || lower.contains("claimed"))
+    if lower.contains("account_status=")
+        && (lower.contains("verified") || lower.contains("claimed"))
     {
         *h.agent_linked.lock().unwrap() = true;
     }

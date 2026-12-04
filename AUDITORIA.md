@@ -1,32 +1,56 @@
 # Auditoría de verificación — Server Bedrock Interface
 
-## Evidencia verificada en ejecución
+Fecha de revisión: 2026-12-04.
 
-- `cargo test --lib`: 12/12 pruebas pasan, incluida la regresión del parser de `save query`. `cargo check` y `npm run build` terminan correctamente.
-- La Release regenerada se abrió y se probó con Bedrock 1.26.66.1 en una copia aislada del servidor real. El servidor productivo y su mundo no se modificaron.
-- La pestaña Mundos encontró el mundo de prueba. Desde la UI se creó un backup caliente: estado completado, 8 archivos (7,639 bytes). Se verificó estructura/tamaño, se aceptó la confirmación de restauración y se creó el backup previo automáticamente.
-- Para comprobar la restauración, se añadió un marcador después del backup. El backup previo conservó ese marcador; la restauración lo eliminó. Los SHA-256 de los 8 archivos restaurados coincidieron con el backup caliente. La interfaz indicó que el servidor quedó detenido.
-- Desde la Release se inició Bedrock, se envió `list` por Consola y el servidor respondió `There are 0/10 players online`.
-- Playit se inició desde su pestaña: ejecutable detectado, proceso iniciado, agente vinculado, túnel conectado y 2 túneles cargados. Después se detuvo desde la UI.
-- Instalados escaneó y mostró 159 packs reales de la copia aislada.
-- La UI detuvo Bedrock y Playit. La inspección posterior no encontró procesos Bedrock ni Playit huérfanos. Se cerró la Release, se restauró la configuración original y se retiraron el clon y los backups temporales de la prueba.
-- Los clics se automatizaron en el WebView2 local mediante CDP; el harness capturó el texto de confirmación y resultado y aceptó la restauración. La primera espera de un diálogo nativo de backup expiró, pero el backup sí terminó y quedó confirmado como `completed` en la base de datos y en la lista de Backups. No se afirma que esos diálogos se probaran manualmente en escritorio.
-- En una comprobación posterior de arranque, la Release actualizada inició Bedrock desde la UI (PID 41336) y lo detuvo desde la UI con código de salida 0. La ruta observada del ejecutable fue `C:\Users\Usuario\Downloads\bedrock-server-1.26.66.11231\bedrock_server.exe`; el mundo mostrado por la app era `SBI_Restore_Test`. No quedó proceso Bedrock ni instancia de la app de prueba en ejecución. No se tomó una copia/hash del mundo durante esta comprobación, por lo que no se afirma que sus archivos no hayan cambiado.
+## Verificado en ejecución
 
-## Solo compilado o generado; no equivale a prueba funcional
+### Servidor y diagnóstico de inicio
 
-- Los artefactos Release, MSI y NSIS se generaron; se ejecutó el EXE Release, pero no se instaló ni se probó la desinstalación de ninguno de los instaladores.
-- El build de frontend y `cargo check` validan compilación, no el comportamiento de cada pantalla o comando.
-- No se ejercitaron con jugadores conectados las acciones de jugadores (kick/op/deop/allowlist/blocklist) ni el parseo de una conexión real.
-- No se verificaron en UI la importación `.mcworld`, el cambio de mundo, la activación/desinstalación de addons ni la papelera. La prueba E2E de addons se limitó al escaneo y la lista de packs instalados.
-- No se probó un conflicto real de puertos. El servidor de prueba declara `transport=nethernet`; el ping RakNet de 19132 se muestra como “No aplica”.
-- `cargo fmt --check` sigue detectando diferencias de formato en distintos módulos Rust; no se aplicó un reformateo global. La compilación muestra advertencias Rust preexistentes y Vite avisa que un import dinámico no puede crear un chunk separado.
-- La validación del backup desde la aplicación es estructural y por tamaño; no implementa un manifiesto criptográfico. SHA-256 se usó como comprobación independiente de esta restauración concreta.
-- El fallo original de inicio se reprodujo antes de la corrección: la protección detectó un servidor externo (PID 42496) y la interfaz no mostró el rechazo. La corrección de captura de errores pasa compilación y build; no se verificó visualmente el mensaje de duplicado después del cambio, porque ese PID ya no estaba activo al probar la Release actualizada. La prueba posterior sí verificó el inicio/parada normal desde la app, pero no el rechazo de una segunda instancia.
-- Verificaciones del cambio de arranque: `cargo check`, `cargo test --lib` (12/12), `npm run build` y `npm run tauri build -- --no-bundle` pasan. El último comando generó la Release con frontend integrado; MSI y NSIS no se regeneraron para este cambio.
+- El ejecutable configurado coincide con `C:\Users\Usuario\Downloads\bedrock-server-1.26.66.11231\bedrock_server.exe`; `current_dir` corresponde a la carpeta del servidor.
+- En pruebas previas, Dev (PID 68168) y EXE Release (PID 74444) iniciaron el Bedrock real, esperaron `Server started.`, recibieron `list` (`There are 0/10 players online`) y pararon con código 0. No quedó Bedrock huérfano.
+- En la prueba final del EXE Release, con hashes del mundo capturados antes, Bedrock inició como PID 100148, mostró PID y readiness en el Dashboard, `list` respondió `0/10` y la parada desde UI devolvió código 0. `tasklist` no encontró `bedrock_server.exe` restante. Los hashes cambiaron durante el guardado: 8 archivos antes, 9 después; 3 cambiaron, 3 se añadieron y 2 se retiraron. El snapshot no se restauró.
+- Se probó el rechazo de duplicado con un proceso Bedrock externo controlado (PID 71080): la UI mostró el error y el PID, no se creó otro proceso y el externo se cerró limpiamente.
+- El fallo exacto reportado —la UI anuncia inicio sin proceso que sobreviva— no se reprodujo durante las pruebas de inicio normal. No se atribuye una causa no observada. La Release final abrió con la ruta real y el mundo `Bedrock level` activo; después se probó el ciclo productivo descrito arriba.
+- El log persistente está en `%APPDATA%\com.serverbedrockinterface.app\logs\server-start.log`. Registra la configuración de lanzamiento, PID, salida, readiness y código en los intentos ejecutados. El nuevo marcador explícito para fallos antes del spawn quedó compilado, pero no se provocó ese fallo después del cambio.
 
-## Artefactos generados
+### Backup y restauración
 
-- Release: `src-tauri/target/release/server-bedrock-interface.exe` (24,393,728 bytes)
-- MSI: `src-tauri/target/release/bundle/msi/SERVER BEDROCK INTERFACE_1.0.0_x64_es-ES.msi` (10,952,704 bytes)
-- NSIS: `src-tauri/target/release/bundle/nsis/SERVER BEDROCK INTERFACE_1.0.0_x64-setup.exe` (5,886,282 bytes)
+- En una copia aislada de un mundo real se completó el backup en caliente, se añadió un marcador y se restauró desde la UI.
+- El backup previo conservó el marcador; la copia restaurada no. Los hashes SHA-256 de los 8 archivos restaurados coincidieron con el backup de referencia.
+- La validación funcional de la aplicación es estructural/tamaño; SHA-256 fue una comprobación independiente de esa restauración, no una garantía criptográfica implementada por la aplicación.
+
+### Mundos y addons
+
+- Se creó un `.mcworld` desde una copia del mundo Bedrock real. `inspect_mcworld` confirmó `level.dat` y la importación real lo agregó a la copia aislada. Worlds lo mostró y la acción “Cambiar mundo” se pulsó en UI local; la confirmación fue aceptada por automatización CDP y el mundo activo cambió en la tabla y en `scan_worlds`.
+- El selector nativo de archivo `.mcworld` no se completó. Por tanto, está verificado el backend de inspección/importación y la UI de lista/cambio, no la selección manual del archivo.
+- Se instaló una copia del pack real `Chemistry` mediante `import_addon_files`. La UI Instalados mostró el pack y el aviso de dependencia faltante. Se pulsó desinstalar en la UI, se aceptó la confirmación mediante CDP y el escaneo posterior devolvió cero packs instalados en la copia.
+- La selección mediante el selector nativo de archivos para addons tampoco se probó.
+- Las pruebas de Worlds/Addons se hicieron con una copia aislada. Los 8 hashes de los archivos del mundo productivo coincidieron antes y después de esa prueba. La configuración de producción se restauró y se eliminaron la copia y los artefactos temporales.
+
+### Otras pruebas
+
+- La prueba E2E anterior sobre copia aislada conectó Playit con 2 túneles, mostró 159 packs y detuvo los procesos Bedrock/Playit sin huérfanos.
+- `cargo test --lib`: 14/14. Las pruebas del parser de jugadores usan líneas **de ejemplo**; no hubo jugador conectado para probar kick/op/deop, allowlist o blocklist.
+- `cargo check`, `cargo fmt -- --check` y `npm run build` terminaron correctamente.
+
+## Solo compilado o generado
+
+- La Release final se compiló y se probó con el ciclo real descrito en “Servidor y diagnóstico de inicio”.
+- Se generaron los instaladores MSI y NSIS. Rutas:
+  - `C:\Users\Usuario\Documents\TONANZI-DEV\src-tauri\target\release\bundle\msi\SERVER BEDROCK INTERFACE_1.0.0_x64_es-ES.msi`
+  - `C:\Users\Usuario\Documents\TONANZI-DEV\src-tauri\target\release\bundle\nsis\SERVER BEDROCK INTERFACE_1.0.0_x64-setup.exe`
+- El intento de instalación silenciosa del MSI final terminó con código 1603 y error MSI 1925: se requieren privilegios de administrador. No se instaló el MSI, no se abrió una app instalada y no se probó el instalador NSIS.
+- No se forzó un fallo de spawn para verificar en ejecución el nuevo detalle de log `CHILD_PID=none` / `EXIT_CODE=not-started`.
+
+## Advertencias observadas
+
+- Rust compila con advertencias existentes de imports/variables/dead code y dependencias sin uso.
+- Vite avisa que un import dinámico de `@tauri-apps/api/core` no separará un chunk. Tauri también avisa que el identificador de bundle termina en `.app` (recomendación para macOS).
+- Durante la automatización no se pudo habilitar Computer Use en la sesión desatendida; los botones de cambio/desinstalación se probaron en el WebView2 local y los diálogos `confirm` se aceptaron por CDP. No se afirma prueba manual de escritorio.
+
+## Artefactos finales
+
+- EXE: `C:\Users\Usuario\Documents\TONANZI-DEV\src-tauri\target\release\server-bedrock-interface.exe` — 24,453,632 bytes.
+- MSI: ruta indicada arriba — 10,981,376 bytes.
+- NSIS: ruta indicada arriba — 5,897,026 bytes.
+- Log: `C:\Users\Usuario\AppData\Roaming\com.serverbedrockinterface.app\logs\server-start.log`.

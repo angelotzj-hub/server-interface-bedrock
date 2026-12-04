@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { useAppStore } from '../store';
-import type { WorldOperationResult, McworldInspection } from '../types';
+import type { WorldInfo, WorldOperationResult, McworldInspection } from '../types';
 import {
   RotateCcw, FolderOpen,
   Globe, Database,
@@ -13,13 +13,14 @@ export function WorldsPage() {
   const {
     worlds, serverStatus, createWorldBackup, createHoldBackup, openWorldFolder, scanWorlds,
     selectWorldDirectory, selectMcworldFile,
-    importMcworld, inspectMcworld,
+    importMcworld, inspectMcworld, setWorldActive,
   } = useAppStore();
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedWorld, setSelectedWorld] = useState<string | null>(null);
   const [showDetails, setShowDetails] = useState(false);
   const [creatingBackup, setCreatingBackup] = useState(false);
   const [importingWorld, setImportingWorld] = useState(false);
+  const [changingWorld, setChangingWorld] = useState(false);
   const [importMode, setImportMode] = useState<'replace' | 'rename' | 'cancel'>('rename');
   const [inspection, setInspection] = useState<McworldInspection | null>(null);
   const [mcworldPath, setMcworldPath] = useState<string | null>(null);
@@ -96,6 +97,27 @@ export function WorldsPage() {
     }
   };
 
+  const handleSetActiveWorld = async (world: WorldInfo) => {
+    const message = serverStatus.is_running
+      ? `¿Cambiar al mundo "${world.name}"? Se respaldará el mundo actual y el servidor se reiniciará.`
+      : `¿Cambiar al mundo "${world.name}"? Se respaldará el mundo actual antes del cambio.`;
+    if (!window.confirm(message)) return;
+
+    setChangingWorld(true);
+    try {
+      const result = await setWorldActive(world.id);
+      await scanWorlds();
+      const warnings = result.warnings.length > 0
+        ? `\nAvisos: ${result.warnings.join('; ')}`
+        : '';
+      alert(`Mundo activo: ${result.world_name}${warnings}`);
+    } catch (error) {
+      alert(`No se pudo cambiar el mundo: ${error}`);
+    } finally {
+      setChangingWorld(false);
+    }
+  };
+
   return (
     <div className="page">
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '24px', flexWrap: 'wrap', gap: '16px' }}>
@@ -105,15 +127,15 @@ export function WorldsPage() {
         </div>
         
         <div style={{ display: 'flex', gap: '12px' }}>
-          <button className="btn btn-secondary" onClick={scanWorlds} disabled={creatingBackup || importingWorld}>
+          <button className="btn btn-secondary" onClick={scanWorlds} disabled={creatingBackup || importingWorld || changingWorld}>
             <RotateCcw size={18} />
             <span>Escanear Mundos</span>
           </button>
-          <button className="btn btn-secondary" onClick={handleImportWorld} disabled={creatingBackup || importingWorld}>
+          <button className="btn btn-secondary" onClick={handleImportWorld} disabled={creatingBackup || importingWorld || changingWorld}>
             <FolderOpen size={18} />
             <span>Importar Carpeta</span>
           </button>
-          <button className="btn btn-secondary" onClick={handleSelectMcworld} disabled={creatingBackup || importingWorld}>
+          <button className="btn btn-secondary" onClick={handleSelectMcworld} disabled={creatingBackup || importingWorld || changingWorld}>
             <FileText size={18} />
             <span>Importar .mcworld</span>
           </button>
@@ -268,6 +290,15 @@ export function WorldsPage() {
                     <td>{formatDate(world.updated_at)}</td>
                     <td>
                       <div style={{ display: 'flex', gap: '4px' }}>
+                        <button
+                          className="btn btn-success btn-sm btn-icon"
+                          onClick={(e) => { e.stopPropagation(); handleSetActiveWorld(world); }}
+                          disabled={world.is_active || changingWorld || creatingBackup || importingWorld}
+                          title="Cambiar mundo activo"
+                          aria-label={`Cambiar mundo activo a ${world.name}`}
+                        >
+                          <Globe size={16} />
+                        </button>
                         <button
                           className="btn btn-secondary btn-sm btn-icon"
                           onClick={(e) => { e.stopPropagation(); openWorldFolder(world.id); }}

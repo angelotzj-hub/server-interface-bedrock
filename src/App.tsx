@@ -56,6 +56,17 @@ function App() {
         setWorlds(worldsData);
         setBackups(backupsData);
         setConsoleLogs(logsData);
+
+        try {
+          setWorlds(await invoke<WorldInfo[]>('scan_worlds'));
+        } catch (error) {
+          console.error('Failed to synchronize worlds:', error);
+          addNotification({
+            type: 'warning',
+            title: 'No se pudieron sincronizar los mundos',
+            message: error instanceof Error ? error.message : String(error),
+          });
+        }
       } catch (error) {
         console.error('Failed to initialize app:', error);
         addNotification({

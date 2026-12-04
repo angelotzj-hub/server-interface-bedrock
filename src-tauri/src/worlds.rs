@@ -4,13 +4,13 @@ use crate::database::{
 };
 use crate::models::{BackupInfo, McworldInspection, WorldInfo, WorldOperationResult};
 use crate::server::{
-    is_process_running_sysinfo, read_server_properties, start_server, stop_server,
-    ServerProcessState,
+    ServerProcessState, is_process_running_sysinfo, read_server_properties, start_server,
+    stop_server,
 };
 use crate::utils::{
     calculate_dir_size, copy_dir_all, extract_zip_safe, get_backups_dir, get_cache_dir,
 };
-use anyhow::{bail, Context, Result};
+use anyhow::{Context, Result, bail};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
@@ -65,10 +65,12 @@ pub(crate) fn sanitize_world_name(name: &str) -> Result<String> {
     if trimmed.chars().count() > 80 {
         bail!("El nombre del mundo es demasiado largo (máximo 80 caracteres)");
     }
-    if trimmed
-        .chars()
-        .any(|c| matches!(c, '\\' | '/' | ':' | '*' | '?' | '"' | '<' | '>' | '|' | '\0'))
-    {
+    if trimmed.chars().any(|c| {
+        matches!(
+            c,
+            '\\' | '/' | ':' | '*' | '?' | '"' | '<' | '>' | '|' | '\0'
+        )
+    }) {
         bail!("El nombre del mundo no puede contener \\ / : * ? \" < > |");
     }
     let base = trimmed
@@ -78,9 +80,28 @@ pub(crate) fn sanitize_world_name(name: &str) -> Result<String> {
         .to_ascii_uppercase();
     if matches!(
         base.as_str(),
-        "CON" | "PRN" | "AUX" | "NUL" | "COM1" | "COM2" | "COM3" | "COM4" | "COM5" | "COM6"
-            | "COM7" | "COM8" | "COM9" | "LPT1" | "LPT2" | "LPT3" | "LPT4" | "LPT5" | "LPT6"
-            | "LPT7" | "LPT8" | "LPT9"
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
     ) {
         bail!("'{}' es un nombre reservado de Windows", trimmed);
     }
@@ -712,7 +733,7 @@ pub async fn inspect_mcworld(
                 level_dat: false,
                 file_count: 0,
                 error: Some(e),
-            })
+            });
         }
     };
 
@@ -815,7 +836,9 @@ pub async fn import_mcworld(
 
     let mut warnings = Vec::new();
     if was_running {
-        warnings.push("El servidor sigue en ejecución; reinícialo para cargar el mundo nuevo.".to_string());
+        warnings.push(
+            "El servidor sigue en ejecución; reinícialo para cargar el mundo nuevo.".to_string(),
+        );
     }
 
     Ok(WorldOperationResult {
@@ -982,11 +1005,8 @@ mod world_tests {
     use super::*;
 
     fn temp_dir(tag: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!(
-            "tonanzi_world_test_{}_{}",
-            tag,
-            Uuid::new_v4()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("tonanzi_world_test_{}_{}", tag, Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         dir
     }
@@ -1149,9 +1169,7 @@ mod world_tests {
         let state = ServerProcessState::default();
         {
             let mut lines = state.last_lines.lock().unwrap();
-            lines.push_back(
-                "[INFO] Data saved. Files are now ready to be copied.".to_string(),
-            );
+            lines.push_back("[INFO] Data saved. Files are now ready to be copied.".to_string());
             lines.push_back("world/db/CURRENT:16".to_string());
         }
         state.output_seq.store(2, Ordering::SeqCst);

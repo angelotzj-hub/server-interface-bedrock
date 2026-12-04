@@ -268,7 +268,10 @@ pub async fn verify_backup(
         }
 
         if backup.status != "completed" {
-            errors.push(format!("El estado del backup es '{}', no 'completed'", backup.status));
+            errors.push(format!(
+                "El estado del backup es '{}', no 'completed'",
+                backup.status
+            ));
         }
         if file_count == 0 {
             errors.push("El backup no contiene archivos".to_string());

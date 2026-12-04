@@ -1,13 +1,13 @@
 use crate::database::get_server_config;
 use crate::models::{ConsoleLog, PlayerInfo, ServerStatus};
-use anyhow::Result;
+use anyhow::{Context, Result};
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UdpSocket;
 use tokio::process::Command as TokioCommand;
@@ -16,7 +16,7 @@ use tokio::process::Command as TokioCommand;
 const MAX_LOG_LINES: usize = 30;
 
 // Bedrock can take a while on the first world load. No "En ejecución" until "Server started."
-const SERVER_START_TIMEOUT_SECS: u64 = 60;
+const SERVER_START_TIMEOUT_SECS: u64 = 15;
 
 // Time to wait for a graceful shutdown after sending "stop"
 const GRACEFUL_STOP_SECS: u64 = 20;
@@ -61,6 +61,7 @@ pub struct ServerProcessState {
     pub output_seq: Arc<AtomicU64>,
     pub port: Arc<Mutex<Option<u16>>>,
     pub stop_requested: Arc<Mutex<bool>>,
+    pub start_lock: Arc<tokio::sync::Mutex<()>>,
 }
 
 impl Default for ServerProcessState {
@@ -77,6 +78,7 @@ impl Default for ServerProcessState {
             output_seq: Arc::new(AtomicU64::new(0)),
             port: Arc::new(Mutex::new(None)),
             stop_requested: Arc::new(Mutex::new(false)),
+            start_lock: Arc::new(tokio::sync::Mutex::new(())),
         }
     }
 }
@@ -182,9 +184,27 @@ pub async fn start_server(
     app_handle: AppHandle,
     state: State<'_, ServerProcessState>,
 ) -> Result<ServerStatus, String> {
+    let _start_guard = state.start_lock.clone().lock_owned().await;
+    let attempt_started = chrono::Utc::now().to_rfc3339();
+    if let Err(error) = append_server_start_log(
+        &app_handle,
+        &format!("=== START ATTEMPT {} ===", attempt_started),
+    )
+    .await
+    {
+        return Err(record_start_error(
+            &app_handle,
+            &state,
+            format!("No se pudo escribir logs/server-start.log: {}", error),
+        ));
+    }
+
     {
         let pid = *state.pid.lock().unwrap();
-        if pid.map(is_process_running_sysinfo).unwrap_or(false) {
+        if let Some(pid) = pid.filter(|pid| is_process_running_sysinfo(*pid)) {
+            if let Err(message) = wait_for_server_start(&app_handle, &state, pid).await {
+                return Err(message);
+            }
             return get_server_status(app_handle, state).await;
         }
     }
@@ -200,38 +220,62 @@ pub async fn start_server(
     state.last_lines.lock().unwrap().clear();
     *state.stdin.lock().await = None;
 
-    let config = get_server_config(&app_handle)
-        .map_err(|e| record_start_error(&app_handle, &state, e.to_string()))?;
+    let config = match get_server_config(&app_handle) {
+        Ok(config) => config,
+        Err(error) => {
+            return Err(record_start_failure(&app_handle, &state, error.to_string()).await);
+        }
+    };
+
+    let server_dir = dunce::simplified(&PathBuf::from(&config.server_path)).to_path_buf();
+    let executable = resolve_executable(&server_dir, &config.server_executable);
+    let executable = dunce::simplified(&executable).to_path_buf();
+    let context = format!(
+        "server_path={}; configured_executable={}; executable={}; args=[]; cwd={}",
+        config.server_path,
+        config.server_executable,
+        executable.display(),
+        server_dir.display()
+    );
+    if let Err(error) = append_server_start_log(&app_handle, &context).await {
+        return Err(record_start_error(
+            &app_handle,
+            &state,
+            format!("No se pudo escribir logs/server-start.log: {}", error),
+        ));
+    }
 
     if config.server_path.trim().is_empty() {
-        return Err(record_start_error(
+        return Err(record_start_failure(
             &app_handle,
             &state,
             "Ruta del servidor no configurada".to_string(),
-        ));
+        )
+        .await);
     }
 
-    let server_dir = dunce::simplified(&PathBuf::from(&config.server_path)).to_path_buf();
     if !server_dir.exists() {
-        return Err(record_start_error(
+        return Err(record_start_failure(
             &app_handle,
             &state,
-            format!("La carpeta del servidor no existe: {}", server_dir.display()),
-        ));
+            format!(
+                "La carpeta del servidor no existe: {}",
+                server_dir.display()
+            ),
+        )
+        .await);
     }
 
-    let executable = resolve_executable(&server_dir, &config.server_executable);
-    let executable = dunce::simplified(&executable).to_path_buf();
-
     if !executable.exists() {
-        return Err(record_start_error(
+        return Err(record_start_failure(
             &app_handle,
             &state,
             format!(
                 "Ejecutable del servidor no encontrado: {}",
                 executable.display()
             ),
-        ));
+        )
+        .await);
     }
 
     let props = read_server_properties(&server_dir).unwrap_or_default();
@@ -242,14 +286,17 @@ pub async fn start_server(
 
     // Duplicate protection: same executable, even if it was not started by us.
     if let Some(existing_pid) = find_existing_server_process(&server_dir, &executable) {
-        return Err(record_start_error(
-            &app_handle,
-            &state,
-            format!(
-                "Ya hay un proceso del servidor en ejecución (PID {}). No se iniciará una copia duplicada.",
-                existing_pid
-            ),
-        ));
+        return Err(
+            record_start_failure(
+                &app_handle,
+                &state,
+                format!(
+                    "Ya hay un proceso del servidor en ejecución (PID {}). No se iniciará una copia duplicada.",
+                    existing_pid
+                ),
+            )
+            .await,
+        );
     }
 
     // Port conflict: warn, but still try. Bedrock (especially transport=nethernet)
@@ -310,13 +357,40 @@ pub async fn start_server(
         Ok(child) => child,
         Err(e) => {
             let msg = format!("No se pudo iniciar el servidor: {}", e);
-            return Err(record_start_error(&app_handle, &state, msg));
+            return Err(record_start_failure(&app_handle, &state, msg).await);
         }
     };
 
-    let pid = child.id().unwrap_or(0);
+    let pid = match child.id() {
+        Some(pid) => pid,
+        None => {
+            let _ = child.kill().await;
+            let _ = child.wait().await;
+            return Err(record_start_failure(
+                &app_handle,
+                &state,
+                "El proceso se creó, pero Windows no proporcionó un PID verificable.".to_string(),
+            )
+            .await);
+        }
+    };
     *state.pid.lock().unwrap() = Some(pid);
     *state.start_time.lock().unwrap() = Some(chrono::Utc::now());
+    if let Err(error) = append_server_start_log(&app_handle, &format!("PID={}", pid)).await {
+        let exit_code = if child.kill().await.is_ok() {
+            child.wait().await.ok().and_then(|status| status.code())
+        } else {
+            None
+        };
+        *state.pid.lock().unwrap() = None;
+        *state.start_time.lock().unwrap() = None;
+        *state.exit_code.lock().unwrap() = exit_code;
+        return Err(record_start_error(
+            &app_handle,
+            &state,
+            format!("No se pudo escribir logs/server-start.log: {}", error),
+        ));
+    }
 
     let stdin = child.stdin.take();
     let stdout = child.stdout.take();
@@ -342,6 +416,18 @@ pub async fn start_server(
                 push_recent_line(&h, &line);
                 let _ = app.emit("server-log", line.clone());
                 log_to_console(&app, "output", "server", &line);
+                if let Err(error) = append_server_start_log(&app, &format!("STDOUT {}", line)).await
+                {
+                    log_to_console(
+                        &app,
+                        "system",
+                        "error",
+                        &format!(
+                            "No se pudo guardar stdout en logs/server-start.log: {}",
+                            error
+                        ),
+                    );
+                }
 
                 if line.contains("Server started.") || line.contains("Server started") {
                     let already = *h.server_started.lock().unwrap();
@@ -372,6 +458,18 @@ pub async fn start_server(
                 push_recent_line(&h, &line);
                 let _ = app.emit("server-log", line.clone());
                 log_to_console(&app, "error", "server", &line);
+                if let Err(error) = append_server_start_log(&app, &format!("STDERR {}", line)).await
+                {
+                    log_to_console(
+                        &app,
+                        "system",
+                        "error",
+                        &format!(
+                            "No se pudo guardar stderr en logs/server-start.log: {}",
+                            error
+                        ),
+                    );
+                }
             }
         });
     }
@@ -381,9 +479,9 @@ pub async fn start_server(
         let h = handles.clone();
         let app = app_handle.clone();
         tokio::spawn(async move {
-            let exit_code = match child.wait().await {
-                Ok(status) => status.code().unwrap_or(-1),
-                Err(_) => -1,
+            let (exit_code, exit_error) = match child.wait().await {
+                Ok(status) => (status.code().unwrap_or(-1), None),
+                Err(error) => (-1, Some(error.to_string())),
             };
 
             let was_started = *h.server_started.lock().unwrap();
@@ -395,17 +493,33 @@ pub async fn start_server(
             *h.server_started.lock().unwrap() = false;
             *h.stdin.lock().await = None;
 
-            let new_state = if was_stopping {
-                "Detenido"
-            } else {
-                "Caído"
-            };
+            let new_state = if was_stopping { "Detenido" } else { "Caído" };
             *h.server_state.lock().unwrap() = new_state.to_string();
-            if !was_stopping {
+            if !was_stopping && was_started {
                 *h.last_error.lock().unwrap() = Some(format!(
                     "El servidor terminó de forma inesperada (código {}). Revisa las últimas líneas del log.",
                     exit_code
                 ));
+            }
+            if let Some(error) = exit_error {
+                *h.last_error.lock().unwrap() = Some(format!(
+                    "No se pudo leer el código de salida del servidor: {}",
+                    error
+                ));
+            }
+
+            if let Err(error) =
+                append_server_start_log(&app, &format!("PROCESS_EXIT_CODE={}", exit_code)).await
+            {
+                log_to_console(
+                    &app,
+                    "system",
+                    "error",
+                    &format!(
+                        "No se pudo guardar el código de salida del servidor: {}",
+                        error
+                    ),
+                );
             }
 
             let _ = app.emit(
@@ -429,41 +543,17 @@ pub async fn start_server(
         });
     }
 
-    // Watchdog: if it never prints "Server started.", do not leave it looking healthy.
-    {
-        let h = handles.clone();
-        let app = app_handle.clone();
-        tokio::spawn(async move {
-            for _ in 0..SERVER_START_TIMEOUT_SECS {
-                tokio::time::sleep(Duration::from_secs(1)).await;
-                if *h.server_started.lock().unwrap() {
-                    return;
-                }
-                let pid = *h.pid.lock().unwrap();
-                let alive = pid.map(is_process_running_sysinfo).unwrap_or(false);
-                if !alive {
-                    return;
-                }
-            }
-            if !*h.server_started.lock().unwrap() {
-                let stopping = *h.stop_requested.lock().unwrap();
-                if !stopping {
-                    *h.server_state.lock().unwrap() = "Caído".to_string();
-                    let message = format!(
-                        "El servidor no mostró 'Server started.' en {} s. Revisa la consola.",
-                        SERVER_START_TIMEOUT_SECS
-                    );
-                    *h.last_error.lock().unwrap() = Some(message.clone());
-                    log_to_console(
-                        &app,
-                        "system",
-                        "error",
-                        &message,
-                    );
-                    let _ = app.emit("server-started-timeout", ());
-                }
-            }
-        });
+    if let Err(message) = wait_for_server_start(&app_handle, &state, pid).await {
+        return Err(message);
+    }
+
+    if let Err(error) = append_server_start_log(&app_handle, "READY=Server started.").await {
+        log_to_console(
+            &app_handle,
+            "system",
+            "error",
+            &format!("No se pudo guardar la confirmación de arranque: {}", error),
+        );
     }
 
     get_server_status(app_handle, state).await
@@ -480,7 +570,12 @@ pub async fn stop_server(
         if is_process_running_sysinfo(pid) {
             *state.server_state.lock().unwrap() = "Deteniéndose".to_string();
             *state.stop_requested.lock().unwrap() = true;
-            log_to_console(&app_handle, "system", "info", "Enviando 'stop' al servidor...");
+            log_to_console(
+                &app_handle,
+                "system",
+                "info",
+                "Enviando 'stop' al servidor...",
+            );
 
             {
                 let mut guard = state.stdin.lock().await;
@@ -515,6 +610,12 @@ pub async fn stop_server(
             }
 
             if !is_process_running_sysinfo(pid) {
+                for _ in 0..20 {
+                    if state.exit_code.lock().unwrap().is_some() {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                }
                 *state.pid.lock().unwrap() = None;
                 *state.start_time.lock().unwrap() = None;
                 *state.server_started.lock().unwrap() = false;
@@ -550,6 +651,194 @@ fn record_start_error(
     *state.server_started.lock().unwrap() = false;
     log_to_console(app_handle, "system", "error", &message);
     message
+}
+
+async fn record_start_failure(
+    app_handle: &AppHandle,
+    state: &ServerProcessState,
+    message: String,
+) -> String {
+    let message = match append_server_start_log(
+        app_handle,
+        &format!(
+            "CHILD_PID=none EXIT_CODE=not-started STDOUT=<none> STDERR=<none> START_FAILURE={}",
+            message.replace('\n', " | ")
+        ),
+    )
+    .await
+    {
+        Ok(()) => message,
+        Err(error) => format!(
+            "{}\nNo se pudo registrar el fallo en logs/server-start.log: {}",
+            message, error
+        ),
+    };
+    record_start_error(app_handle, state, message)
+}
+
+async fn append_server_start_log(app_handle: &AppHandle, entry: &str) -> Result<()> {
+    let log_dir = app_handle
+        .path()
+        .app_data_dir()
+        .context("No se pudo resolver el directorio de datos de la aplicación")?
+        .join("logs");
+    tokio::fs::create_dir_all(&log_dir)
+        .await
+        .context("No se pudo crear el directorio de logs")?;
+    let mut file = tokio::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(log_dir.join("server-start.log"))
+        .await
+        .context("No se pudo abrir logs/server-start.log")?;
+    let line = format!("[{}] {}\n", chrono::Utc::now().to_rfc3339(), entry);
+    file.write_all(line.as_bytes())
+        .await
+        .context("No se pudo escribir logs/server-start.log")?;
+    file.flush()
+        .await
+        .context("No se pudo completar la escritura de logs/server-start.log")?;
+    Ok(())
+}
+
+async fn wait_for_server_start(
+    app_handle: &AppHandle,
+    state: &ServerProcessState,
+    pid: u32,
+) -> Result<(), String> {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(SERVER_START_TIMEOUT_SECS);
+
+    loop {
+        let started = *state.server_started.lock().unwrap();
+        let process_alive = is_process_running_sysinfo(pid);
+        if started && process_alive {
+            return Ok(());
+        }
+
+        if !process_alive {
+            for _ in 0..10 {
+                if state.exit_code.lock().unwrap().is_some() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            let message = startup_failure_message(
+                state,
+                "El proceso terminó antes de confirmar el arranque con 'Server started.'.",
+            );
+            *state.server_state.lock().unwrap() = "Caído".to_string();
+            *state.last_error.lock().unwrap() = Some(message.clone());
+            if let Err(error) = append_server_start_log(
+                app_handle,
+                &format!("STARTUP_FAILURE={}", message.replace('\n', " | ")),
+            )
+            .await
+            {
+                log_to_console(
+                    app_handle,
+                    "system",
+                    "error",
+                    &format!("No se pudo guardar el fallo de arranque: {}", error),
+                );
+            }
+            log_to_console(app_handle, "system", "error", &message);
+            return Err(message);
+        }
+
+        if tokio::time::Instant::now() >= deadline {
+            let mut stop_error = None;
+            {
+                let mut stdin = state.stdin.lock().await;
+                if let Some(stdin) = stdin.as_mut() {
+                    if let Err(error) = stdin.write_all(b"stop\n").await {
+                        stop_error = Some(format!(
+                            "No se pudo solicitar la parada tras el timeout: {}",
+                            error
+                        ));
+                    } else if let Err(error) = stdin.flush().await {
+                        stop_error = Some(format!(
+                            "No se pudo enviar la solicitud de parada tras el timeout: {}",
+                            error
+                        ));
+                    }
+                }
+            }
+
+            for _ in 0..20 {
+                if !is_process_running_sysinfo(pid) {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            if is_process_running_sysinfo(pid) {
+                force_kill_pid(pid);
+            }
+            for _ in 0..20 {
+                if !is_process_running_sysinfo(pid) {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+
+            let mut message = startup_failure_message(
+                state,
+                &format!(
+                    "El servidor no mostró 'Server started.' en {} segundos.",
+                    SERVER_START_TIMEOUT_SECS
+                ),
+            );
+            if let Some(error) = stop_error {
+                message.push_str(&format!("\n{}", error));
+            }
+            let process_alive = is_process_running_sysinfo(pid);
+            *state.server_state.lock().unwrap() = if process_alive {
+                "Error".to_string()
+            } else {
+                "Caído".to_string()
+            };
+            *state.last_error.lock().unwrap() = Some(message.clone());
+
+            if let Err(error) = append_server_start_log(
+                app_handle,
+                &format!("STARTUP_TIMEOUT={}", message.replace('\n', " | ")),
+            )
+            .await
+            {
+                log_to_console(
+                    app_handle,
+                    "system",
+                    "error",
+                    &format!("No se pudo guardar el timeout de arranque: {}", error),
+                );
+            }
+            log_to_console(app_handle, "system", "error", &message);
+            return Err(message);
+        }
+
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+fn startup_failure_message(state: &ServerProcessState, reason: &str) -> String {
+    let exit_code = state
+        .exit_code
+        .lock()
+        .unwrap()
+        .map(|code| code.to_string())
+        .unwrap_or_else(|| "no disponible".to_string());
+    let lines: Vec<String> = state.last_lines.lock().unwrap().iter().cloned().collect();
+    let recent_output = if lines.is_empty() {
+        "No se capturó salida del proceso.".to_string()
+    } else {
+        lines.join("\n")
+    };
+    format!(
+        "{}\nCódigo de salida: {}\nÚltimas {} líneas:\n{}",
+        reason,
+        exit_code,
+        lines.len(),
+        recent_output
+    )
 }
 
 #[tauri::command]
@@ -696,10 +985,7 @@ fn force_kill_pid(pid: u32) {
 }
 
 /// Find a bedrock_server.exe that is already running for this server folder.
-pub(crate) fn find_existing_server_process(
-    server_dir: &Path,
-    executable: &Path,
-) -> Option<u32> {
+pub(crate) fn find_existing_server_process(server_dir: &Path, executable: &Path) -> Option<u32> {
     let mut sys = sysinfo::System::new();
     sys.refresh_processes(sysinfo::ProcessesToUpdate::All, true);
 
@@ -781,7 +1067,10 @@ pub async fn kick_player(
     }
 
     let pid = *state.pid.lock().unwrap();
-    if pid.map(|p| !crate::server::is_process_running_sysinfo(p)).unwrap_or(true) {
+    if pid
+        .map(|p| !crate::server::is_process_running_sysinfo(p))
+        .unwrap_or(true)
+    {
         return Err("El servidor no está en ejecución".to_string());
     }
 
@@ -791,7 +1080,10 @@ pub async fn kick_player(
         let stdin = guard
             .as_mut()
             .ok_or_else(|| "El stdin del servidor no está disponible".to_string())?;
-        stdin.write_all(format!("{}\n", command).as_bytes()).await.map_err(|e| e.to_string())?;
+        stdin
+            .write_all(format!("{}\n", command).as_bytes())
+            .await
+            .map_err(|e| e.to_string())?;
         stdin.flush().await.map_err(|e| e.to_string())?;
     }
 
@@ -825,7 +1117,10 @@ async fn change_player_permission(
     }
 
     let pid = *state.pid.lock().unwrap();
-    if pid.map(|p| !crate::server::is_process_running_sysinfo(p)).unwrap_or(true) {
+    if pid
+        .map(|p| !crate::server::is_process_running_sysinfo(p))
+        .unwrap_or(true)
+    {
         return Err("El servidor no está en ejecución".to_string());
     }
 
@@ -835,7 +1130,10 @@ async fn change_player_permission(
         let stdin = guard
             .as_mut()
             .ok_or_else(|| "El stdin del servidor no está disponible".to_string())?;
-        stdin.write_all(format!("{}\n", command).as_bytes()).await.map_err(|e| e.to_string())?;
+        stdin
+            .write_all(format!("{}\n", command).as_bytes())
+            .await
+            .map_err(|e| e.to_string())?;
         stdin.flush().await.map_err(|e| e.to_string())?;
     }
 
@@ -879,7 +1177,10 @@ async fn manage_allowlist(
     player_name: String,
 ) -> Result<bool, String> {
     let pid = *state.pid.lock().unwrap();
-    if pid.map(|p| !crate::server::is_process_running_sysinfo(p)).unwrap_or(true) {
+    if pid
+        .map(|p| !crate::server::is_process_running_sysinfo(p))
+        .unwrap_or(true)
+    {
         return Err("El servidor no está en ejecución".to_string());
     }
 
@@ -901,7 +1202,10 @@ async fn manage_allowlist(
         let stdin = guard
             .as_mut()
             .ok_or_else(|| "El stdin del servidor no está disponible".to_string())?;
-        stdin.write_all(format!("{}\n", command).as_bytes()).await.map_err(|e| e.to_string())?;
+        stdin
+            .write_all(format!("{}\n", command).as_bytes())
+            .await
+            .map_err(|e| e.to_string())?;
         stdin.flush().await.map_err(|e| e.to_string())?;
     }
 
@@ -972,10 +1276,7 @@ pub async fn allowlist_reload(
 }
 
 #[tauri::command]
-pub async fn blocklist_add(
-    app_handle: AppHandle,
-    player_name: String,
-) -> Result<bool, String> {
+pub async fn blocklist_add(app_handle: AppHandle, player_name: String) -> Result<bool, String> {
     let name = player_name.trim();
     if name.is_empty() {
         return Err("Nombre de jugador vacío".to_string());
@@ -1010,7 +1311,8 @@ pub async fn blocklist_add(
         let _ = std::fs::create_dir_all(parent);
     }
     let temp = blocklist_path.with_extension("json.tmp");
-    std::fs::write(&temp, serde_json::to_string_pretty(&blocked).unwrap()).map_err(|e| e.to_string())?;
+    std::fs::write(&temp, serde_json::to_string_pretty(&blocked).unwrap())
+        .map_err(|e| e.to_string())?;
     std::fs::rename(&temp, &blocklist_path).map_err(|e| e.to_string())?;
 
     let _ = crate::database::add_console_log(
@@ -1029,10 +1331,7 @@ pub async fn blocklist_add(
 }
 
 #[tauri::command]
-pub async fn blocklist_remove(
-    app_handle: AppHandle,
-    player_name: String,
-) -> Result<bool, String> {
+pub async fn blocklist_remove(app_handle: AppHandle, player_name: String) -> Result<bool, String> {
     let name = player_name.trim();
     if name.is_empty() {
         return Err("Nombre de jugador vacío".to_string());
@@ -1060,7 +1359,8 @@ pub async fn blocklist_remove(
     blocked.retain(|n| !n.eq_ignore_ascii_case(name));
 
     let temp = blocklist_path.with_extension("json.tmp");
-    std::fs::write(&temp, serde_json::to_string_pretty(&blocked).unwrap()).map_err(|e| e.to_string())?;
+    std::fs::write(&temp, serde_json::to_string_pretty(&blocked).unwrap())
+        .map_err(|e| e.to_string())?;
     std::fs::rename(&temp, &blocklist_path).map_err(|e| e.to_string())?;
 
     Ok(true)
@@ -1072,7 +1372,10 @@ pub async fn save_hold(
     state: State<'_, ServerProcessState>,
 ) -> Result<bool, String> {
     let pid = *state.pid.lock().unwrap();
-    if pid.map(|p| !crate::server::is_process_running_sysinfo(p)).unwrap_or(true) {
+    if pid
+        .map(|p| !crate::server::is_process_running_sysinfo(p))
+        .unwrap_or(true)
+    {
         return Err("El servidor no está en ejecución".to_string());
     }
 
@@ -1082,7 +1385,10 @@ pub async fn save_hold(
         let stdin = guard
             .as_mut()
             .ok_or_else(|| "El stdin del servidor no está disponible".to_string())?;
-        stdin.write_all(format!("{}\n", command).as_bytes()).await.map_err(|e| e.to_string())?;
+        stdin
+            .write_all(format!("{}\n", command).as_bytes())
+            .await
+            .map_err(|e| e.to_string())?;
         stdin.flush().await.map_err(|e| e.to_string())?;
     }
 
@@ -1107,7 +1413,10 @@ pub async fn save_query(
     state: State<'_, ServerProcessState>,
 ) -> Result<bool, String> {
     let pid = *state.pid.lock().unwrap();
-    if pid.map(|p| !crate::server::is_process_running_sysinfo(p)).unwrap_or(true) {
+    if pid
+        .map(|p| !crate::server::is_process_running_sysinfo(p))
+        .unwrap_or(true)
+    {
         return Err("El servidor no está en ejecución".to_string());
     }
 
@@ -1159,7 +1468,10 @@ pub async fn save_resume(
     state: State<'_, ServerProcessState>,
 ) -> Result<bool, String> {
     let pid = *state.pid.lock().unwrap();
-    if pid.map(|p| !crate::server::is_process_running_sysinfo(p)).unwrap_or(true) {
+    if pid
+        .map(|p| !crate::server::is_process_running_sysinfo(p))
+        .unwrap_or(true)
+    {
         return Err("El servidor no está en ejecución".to_string());
     }
 
@@ -1169,7 +1481,10 @@ pub async fn save_resume(
         let stdin = guard
             .as_mut()
             .ok_or_else(|| "El stdin del servidor no está disponible".to_string())?;
-        stdin.write_all(format!("{}\n", command).as_bytes()).await.map_err(|e| e.to_string())?;
+        stdin
+            .write_all(format!("{}\n", command).as_bytes())
+            .await
+            .map_err(|e| e.to_string())?;
         stdin.flush().await.map_err(|e| e.to_string())?;
     }
 
@@ -1224,35 +1539,49 @@ pub async fn get_connected_players(
     state: State<'_, ServerProcessState>,
 ) -> Result<Vec<PlayerInfo>, String> {
     let lines = state.last_lines.lock().unwrap();
-    let mut connected: std::collections::HashMap<String, PlayerInfo> = std::collections::HashMap::new();
+    Ok(parse_connected_players(lines.iter().map(String::as_str)))
+}
 
-    for line in lines.iter() {
-        if let Some(rest) = line.strip_prefix("Player connected: ") {
+fn parse_connected_players<'a>(lines: impl IntoIterator<Item = &'a str>) -> Vec<PlayerInfo> {
+    let mut connected: std::collections::HashMap<String, PlayerInfo> =
+        std::collections::HashMap::new();
+
+    for line in lines {
+        if let Some((_, rest)) = line.split_once("Player connected: ") {
             let parts: Vec<&str> = rest.split(',').collect();
             let name = parts.first().unwrap_or(&"").trim().to_string();
-            let xuid = parts.iter()
-                .find(|p| p.contains("xuid:"))
-                .and_then(|p| p.split("xuid:").nth(1))
-                .map(|v| v.trim().to_string())
+            let xuid = parts
+                .iter()
+                .find_map(|part| {
+                    let (key, value) = part.split_once(':')?;
+                    key.trim()
+                        .eq_ignore_ascii_case("xuid")
+                        .then(|| value.trim().to_string())
+                })
                 .filter(|v| !v.is_empty());
 
             if !name.is_empty() {
-                connected.insert(name.clone(), PlayerInfo {
-                    name,
-                    uuid: None,
-                    xuid,
-                    platform: None,
-                    connected_at: chrono::Utc::now().to_rfc3339(),
-                    ping: None,
-                });
+                connected.insert(
+                    name.clone(),
+                    PlayerInfo {
+                        name,
+                        uuid: None,
+                        xuid,
+                        platform: None,
+                        connected_at: chrono::Utc::now().to_rfc3339(),
+                        ping: None,
+                    },
+                );
             }
-        } else if let Some(rest) = line.strip_prefix("Player disconnected: ") {
-            let name = rest.trim().to_string();
-            connected.remove(&name);
+        } else if let Some((_, rest)) = line.split_once("Player disconnected: ") {
+            let name = rest.split(',').next().unwrap_or("").trim();
+            connected.remove(name);
         }
     }
 
-    Ok(connected.into_values().collect())
+    let mut players: Vec<PlayerInfo> = connected.into_values().collect();
+    players.sort_by(|left, right| left.name.cmp(&right.name));
+    players
 }
 
 fn build_error_hint(status: &ServerStatus) -> Option<String> {
@@ -1298,7 +1627,10 @@ fn build_error_hint(status: &ServerStatus) -> Option<String> {
         }
     }
 
-    Some("El servidor se detuvo antes de completar el arranque. Revisa las últimas líneas del log.".to_string())
+    Some(
+        "El servidor se detuvo antes de completar el arranque. Revisa las últimas líneas del log."
+            .to_string(),
+    )
 }
 
 fn push_recent_line(h: &Handles, line: &str) {
@@ -1337,4 +1669,34 @@ fn log_to_console(app_handle: &AppHandle, source: &str, level: &str, message: &s
             raw_line: Some(message.to_string()),
         },
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_connected_players;
+
+    #[test]
+    fn parses_example_player_connected_line_and_xuid() {
+        let example_lines = ["[2026-01-01 12:00:00 INFO] Player connected: Steve, xuid: 123456789"];
+
+        let players = parse_connected_players(example_lines);
+
+        assert_eq!(players.len(), 1);
+        assert_eq!(players[0].name, "Steve");
+        assert_eq!(players[0].xuid.as_deref(), Some("123456789"));
+    }
+
+    #[test]
+    fn removes_player_from_example_disconnected_line_with_xuid() {
+        let example_lines = [
+            "[2026-01-01 12:00:00 INFO] Player connected: Alex, xuid: 987654321",
+            "[2026-01-01 12:01:00 INFO] Player connected: Steve, xuid: 123456789",
+            "[2026-01-01 12:02:00 INFO] Player disconnected: Alex, xuid: 987654321",
+        ];
+
+        let players = parse_connected_players(example_lines);
+
+        assert_eq!(players.len(), 1);
+        assert_eq!(players[0].name, "Steve");
+    }
 }
