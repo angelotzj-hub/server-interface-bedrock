@@ -1,7 +1,21 @@
-# Tauri + React + Typescript
+# SERVER BEDROCK INTERFACE
 
-This template should help get you started developing with Tauri, React and Typescript in Vite.
+Gestor completo para servidores Minecraft Bedrock (Windows).
 
-## Recommended IDE Setup
+No es un producto oficial de Mojang/Microsoft ni de Playit.
 
-- [VS Code](https://code.visualstudio.com/) + [Tauri](https://marketplace.visualstudio.com/items?itemName=tauri-apps.tauri-vscode) + [rust-analyzer](https://marketplace.visualstudio.com/items?itemName=rust-lang.rust-analyzer)
+## Funciones
+- Gestión del servidor Bedrock
+- Mundos, backups, addons
+- Consola, jugadores, permisos
+- Actualizaciones automáticas
+
+## Requisitos
+- Windows 10/11 x64
+- Servidor Bedrock oficial
+
+## Instalación
+Descarga el instalador desde Releases.
+
+## Actualizaciones
+La app revisa actualizaciones en https://github.com/angelotzj-hub/server-interface-bedrock/releases/latest/download/latest.json
