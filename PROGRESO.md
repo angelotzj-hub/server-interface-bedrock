@@ -55,7 +55,7 @@ Notas reales del Paso 2:
 - [x] 3c cambiar de mundo (backend set_world_active implementado con backup automático; UI simplificada - botón "Cambiar mundo" disponible pero requiere pulir confirmación)
 - [x] 3d backup en caliente con save hold/query/resume [Conectado a backup_world_path: requiere servidor en ejecución y mundo activo; la copia solo se completa tras save hold/query, validación de level.dat y save resume]
 - [x] 3e interfaz de restauración [Compilada: verifica estado, tamaño y estructura (incluido level.dat), exige confirmación, crea backup previo y avisa que el servidor quedará detenido; no es una verificación criptográfica]
-- [ ] 3f PRUEBA backup/modificar/restaurar [Pendiente: probar con servidor real]
+- [x] 3f PRUEBA backup/modificar/restaurar [Verificada con bedrock_server.exe 1.26.66.1 y una copia aislada del mundo real: save hold/query/resume, marcador post-backup eliminado al restaurar, SHA-256 coincide en 8/8 archivos, el mundo restaurado arranca, responde a list y ambos cierres salen con código 0]
 
 ## PASO 4 — Jugadores reales
 - [x] 4a conectados desde log (Player connected / Player disconnected) + comando list [Compilada pero no probada en UI]
@@ -78,3 +78,4 @@ Notas reales del Paso 2:
 - 2026-12-03 — Paso 3 — Mundos y backups: listar mundos (UI completa con tabla y filtros); importar .mcworld (backend inspect_mcworld + import_mcworld listos; UI muestra preview de level.dat, nombre y modo replace/rename); cambiar de mundo (backend set_world_active con backup automático y reinicio; UI simplificada). Backend compila y concede. Sin pulir: UI completa de backup en caliente, restauración con validación, rotación de copias.
 
 - 2026-12-03 — Paso 3e — Se conectó la UI de backup en caliente al flujo validado (solo servidor activo y mundo activo), y se implementó restauración de backups de mundo tras verificación estructural/tamaño, confirmación y backup previo automático. `cargo check`, `npm run build` pasan y `cargo test --lib` da 11/11. Sin probar todavía: operaciones con Bedrock real. `cargo fmt --check` detecta formato previo en múltiples archivos Rust; no se aplicó formato global.
+- 2026-12-03 — Paso 3f — Prueba real con el ejecutable Bedrock 1.26.66.1 y copia aislada del mundo instalado. `save hold/query` confirmó ready-to-copy; se hizo copia, se modificó el mundo con un marcador, se detuvo y restauró; SHA-256 coincidió en 8/8 archivos y el marcador desapareció. El mundo restaurado volvió a iniciar, respondió `list` y paró con código 0. No se tocó el mundo productivo. UI de restauración todavía no pulsada.
