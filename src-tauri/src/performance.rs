@@ -1,7 +1,6 @@
 use crate::database::{add_backup, get_server_config};
 use crate::models::BackupInfo;
 use crate::server::{find_existing_server_process, resolve_executable};
-use crate::utils::get_backups_dir;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -32,6 +31,28 @@ pub struct PerformanceMetrics {
 pub struct PerformanceSettingsSaveResult {
     pub settings: PerformanceSettings,
     pub backup_path: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct PropertyDiff {
+    pub key: String,
+    pub current: Option<String>,
+    pub proposed: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct PropertyChangeResult {
+    pub backup_path: String,
+    pub changed_keys: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PropertiesVersion {
+    pub id: String,
+    pub created_at: String,
+    pub reason: String,
+    pub backup_path: String,
+    pub content: String,
 }
 
 #[derive(Default)]
@@ -82,7 +103,253 @@ pub fn save_performance_settings(
         ));
     }
 
-    let backup_dir = get_backups_dir().join("config");
+    let original_source = std::fs::read_to_string(&properties_path)
+        .map_err(|error| format!("No se pudo leer server.properties: {error}"))?;
+    let backup_path = create_properties_backup(
+        &app_handle,
+        &properties_path,
+        &original_source,
+        "performance_settings_before_save",
+        serde_json::json!({
+            "settings_before": read_performance_settings(&original_source)?,
+            "settings_after": settings.clone(),
+        }),
+    )?;
+    let original = std::fs::read_to_string(&backup_path).map_err(|error| {
+        format!(
+            "El backup se creó en {}, pero no se pudo leer: {error}",
+            backup_path.display()
+        )
+    })?;
+    if original != original_source {
+        return Err(format!(
+            "El backup previo no coincide con server.properties en {}; no se modificó el archivo",
+            backup_path.display()
+        ));
+    }
+    let updates = [
+        ("view-distance", view_distance.to_string()),
+        ("tick-distance", tick_distance.to_string()),
+        ("max-threads", max_threads.to_string()),
+    ];
+    let updated = update_properties_content(&original, &updates);
+    write_properties_atomically(&properties_path, &updated, &backup_path)?;
+    record_properties_version(
+        &app_handle,
+        &properties_path,
+        &updated,
+        "performance_settings_saved",
+        &backup_path,
+    )?;
+    crate::activity::record_activity_after_action(
+        &app_handle,
+        "server_properties_saved",
+        &backup_path.to_string_lossy(),
+    );
+    Ok(PerformanceSettingsSaveResult {
+        settings,
+        backup_path: backup_path.to_string_lossy().to_string(),
+    })
+}
+
+#[tauri::command]
+pub fn preview_property_preset(
+    app_handle: AppHandle,
+    preset: String,
+) -> Result<Vec<PropertyDiff>, String> {
+    let path = configured_server_dir(&app_handle)?.join("server.properties");
+    let contents = std::fs::read_to_string(&path)
+        .map_err(|error| format!("No se pudo leer {}: {error}", path.display()))?;
+    let current = parse_properties(&contents);
+    let updates = preset_updates(&preset)?;
+    Ok(updates
+        .into_iter()
+        .filter_map(|(key, proposed)| {
+            let old = current.get(key).cloned();
+            (old.as_deref() != Some(proposed.as_str())).then_some(PropertyDiff {
+                key: key.to_string(),
+                current: old,
+                proposed,
+            })
+        })
+        .collect())
+}
+
+#[tauri::command]
+pub fn apply_property_preset(
+    app_handle: AppHandle,
+    preset: String,
+) -> Result<PropertyChangeResult, String> {
+    let config = get_server_config(&app_handle).map_err(|error| error.to_string())?;
+    if config.readonly_mode {
+        return Err(
+            "El modo de solo lectura está activado; no se modificó server.properties".into(),
+        );
+    }
+    let path = configured_server_dir(&app_handle)?.join("server.properties");
+    let original = std::fs::read_to_string(&path)
+        .map_err(|error| format!("No se pudo leer {}: {error}", path.display()))?;
+    let updates = preset_updates(&preset)?;
+    let diff = property_diff(&original, &updates);
+    if diff.is_empty() {
+        return Err("El preset no cambia ninguna propiedad".to_string());
+    }
+    let backup_path = create_properties_backup(
+        &app_handle,
+        &path,
+        &original,
+        &format!("preset_{preset}"),
+        serde_json::json!({"preset": preset}),
+    )?;
+    let updated = update_properties_content(&original, &updates);
+    write_properties_atomically(&path, &updated, &backup_path)?;
+    record_properties_version(
+        &app_handle,
+        &path,
+        &updated,
+        &format!("preset_{preset}"),
+        &backup_path,
+    )?;
+    crate::activity::record_activity_after_action(
+        &app_handle,
+        "server_properties_preset",
+        &format!("{preset}; backup={}", backup_path.display()),
+    );
+    Ok(PropertyChangeResult {
+        backup_path: backup_path.to_string_lossy().to_string(),
+        changed_keys: diff.into_iter().map(|change| change.key).collect(),
+    })
+}
+
+#[tauri::command]
+pub fn get_properties_history(
+    app_handle: AppHandle,
+    limit: Option<usize>,
+) -> Result<Vec<PropertiesVersion>, String> {
+    let limit = limit.unwrap_or(50).clamp(1, 200);
+    let conn =
+        crate::database::get_db_connection(&app_handle).map_err(|error| error.to_string())?;
+    let mut statement = conn
+        .prepare(
+            "SELECT id, created_at, reason, backup_path, content
+             FROM properties_history ORDER BY created_at DESC LIMIT ?1",
+        )
+        .map_err(|error| error.to_string())?;
+    let rows = statement
+        .query_map([limit as i64], |row| {
+            Ok(PropertiesVersion {
+                id: row.get(0)?,
+                created_at: row.get(1)?,
+                reason: row.get(2)?,
+                backup_path: row.get(3)?,
+                content: row.get(4)?,
+            })
+        })
+        .map_err(|error| error.to_string())?;
+    rows.collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+pub fn revert_properties_version(
+    app_handle: AppHandle,
+    version_id: String,
+) -> Result<String, String> {
+    let config = get_server_config(&app_handle).map_err(|error| error.to_string())?;
+    if config.readonly_mode {
+        return Err(
+            "El modo de solo lectura está activado; no se modificó server.properties".into(),
+        );
+    }
+    let path = configured_server_dir(&app_handle)?.join("server.properties");
+    let conn =
+        crate::database::get_db_connection(&app_handle).map_err(|error| error.to_string())?;
+    let (version_path, content): (String, String) = conn
+        .query_row(
+            "SELECT file_path, content FROM properties_history WHERE id = ?1",
+            [&version_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .map_err(|error| format!("No se encontró la versión solicitada: {error}"))?;
+    let stored_path = PathBuf::from(version_path)
+        .canonicalize()
+        .map_err(|error| format!("La ruta de la versión ya no es accesible: {error}"))?;
+    let current_path = path
+        .canonicalize()
+        .map_err(|error| format!("No se pudo validar server.properties: {error}"))?;
+    if stored_path != current_path {
+        return Err("La versión pertenece a otra ruta de servidor".to_string());
+    }
+    let original = std::fs::read_to_string(&path)
+        .map_err(|error| format!("No se pudo leer server.properties: {error}"))?;
+    if original == content {
+        return Err("server.properties ya coincide con esta versión".to_string());
+    }
+    let backup_path = create_properties_backup(
+        &app_handle,
+        &path,
+        &original,
+        "before_history_revert",
+        serde_json::json!({"reverted_version": version_id}),
+    )?;
+    write_properties_atomically(&path, &content, &backup_path)?;
+    record_properties_version(
+        &app_handle,
+        &path,
+        &content,
+        &format!("reverted_to_{version_id}"),
+        &backup_path,
+    )?;
+    crate::activity::record_activity_after_action(
+        &app_handle,
+        "server_properties_reverted",
+        &format!("versión={version_id}; backup={}", backup_path.display()),
+    );
+    Ok(backup_path.to_string_lossy().to_string())
+}
+
+#[tauri::command]
+pub fn compare_properties_version(
+    app_handle: AppHandle,
+    version_id: String,
+) -> Result<Vec<PropertyDiff>, String> {
+    let path = configured_server_dir(&app_handle)?.join("server.properties");
+    let current_contents = std::fs::read_to_string(&path)
+        .map_err(|error| format!("No se pudo leer server.properties: {error}"))?;
+    let conn =
+        crate::database::get_db_connection(&app_handle).map_err(|error| error.to_string())?;
+    let version_contents: String = conn
+        .query_row(
+            "SELECT content FROM properties_history WHERE id = ?1",
+            [&version_id],
+            |row| row.get(0),
+        )
+        .map_err(|error| format!("No se encontró la versión solicitada: {error}"))?;
+    let current = parse_properties(&current_contents);
+    let version = parse_properties(&version_contents);
+    let keys = current.keys().chain(version.keys()).collect::<HashSet<_>>();
+    Ok(keys
+        .into_iter()
+        .filter_map(|key| {
+            let current_value = current.get(key).cloned();
+            let version_value = version.get(key).cloned();
+            (current_value != version_value).then_some(PropertyDiff {
+                key: key.clone(),
+                current: current_value,
+                proposed: version_value.unwrap_or_default(),
+            })
+        })
+        .collect())
+}
+
+fn create_properties_backup(
+    app_handle: &AppHandle,
+    properties_path: &std::path::Path,
+    original: &str,
+    reason: &str,
+    details: serde_json::Value,
+) -> Result<PathBuf, String> {
+    let backup_dir = crate::backups::backup_root_for(app_handle)?.join("config");
     std::fs::create_dir_all(&backup_dir).map_err(|error| {
         format!(
             "No se pudo crear el directorio de backups {}: {error}",
@@ -90,86 +357,163 @@ pub fn save_performance_settings(
         )
     })?;
     let backup_path = backup_dir.join(format!("server.properties.{}.bak", Uuid::new_v4().simple()));
-    let source_size = std::fs::metadata(&properties_path)
-        .map_err(|error| format!("No se pudo consultar server.properties: {error}"))?
-        .len();
-    let copied_size = std::fs::copy(&properties_path, &backup_path).map_err(|error| {
+    std::fs::write(&backup_path, original.as_bytes()).map_err(|error| {
         format!("No se pudo crear el backup previo de server.properties: {error}")
     })?;
-    if copied_size != source_size {
+    let verified = std::fs::read_to_string(&backup_path).map_err(|error| {
+        format!(
+            "El backup previo existe en {}, pero no se pudo leer: {error}",
+            backup_path.display()
+        )
+    })?;
+    if verified != original {
         return Err(format!(
-            "El backup previo quedó incompleto en {}; no se modificó server.properties",
+            "El backup previo no coincide con server.properties en {}; no se modificó el archivo",
             backup_path.display()
         ));
     }
 
-    let original = std::fs::read_to_string(&backup_path).map_err(|error| {
-        format!(
-            "El backup se creó en {}, pero no se pudo leer: {error}",
-            backup_path.display()
-        )
-    })?;
-    let previous_settings = read_performance_settings(&original).map_err(|error| {
-        format!(
-            "El backup se creó en {}, pero no se pudo validar la configuración actual: {error}",
-            backup_path.display()
-        )
-    })?;
-    let backup_size = std::fs::metadata(&backup_path)
-        .map_err(|error| format!("No se pudo verificar el backup: {error}"))?
-        .len();
-
     let backup = BackupInfo {
         id: Uuid::new_v4().to_string(),
         name: format!(
-            "server.properties antes de ajustes de rendimiento {}",
+            "server.properties {} {}",
+            reason,
             chrono::Utc::now().format("%Y-%m-%d %H:%M:%S")
         ),
         backup_type: "config".to_string(),
         source_path: properties_path.to_string_lossy().to_string(),
         backup_path: backup_path.to_string_lossy().to_string(),
-        size_bytes: backup_size,
+        size_bytes: original.len() as u64,
         status: "completed".to_string(),
         metadata: serde_json::json!({
-            "purpose": "performance_settings_before_save",
-            "settings_before": previous_settings,
-            "settings_after": settings.clone(),
+            "purpose": reason,
+            "details": details,
         }),
         created_at: chrono::Utc::now().to_rfc3339(),
     };
-    add_backup(&app_handle, &backup).map_err(|error| {
+    add_backup(app_handle, &backup).map_err(|error| {
         format!(
             "El backup existe en {}, pero no se pudo registrar; no se modificó server.properties: {error}",
             backup_path.display()
         )
     })?;
+    record_properties_version(
+        app_handle,
+        properties_path,
+        original,
+        &format!("{reason}:antes"),
+        &backup_path,
+    )?;
+    Ok(backup_path)
+}
 
-    let updates = [
-        ("view-distance", view_distance.to_string()),
-        ("tick-distance", tick_distance.to_string()),
-        ("max-threads", max_threads.to_string()),
-    ];
-    let updated = update_properties_content(&original, &updates);
+fn write_properties_atomically(
+    properties_path: &std::path::Path,
+    contents: &str,
+    backup_path: &std::path::Path,
+) -> Result<(), String> {
     let temporary_path = properties_path
         .with_file_name(format!("server.properties.{}.tmp", Uuid::new_v4().simple()));
-    std::fs::write(&temporary_path, updated.as_bytes()).map_err(|error| {
+    std::fs::write(&temporary_path, contents.as_bytes()).map_err(|error| {
         format!(
             "El backup está guardado en {}, pero no se pudo preparar el archivo nuevo: {error}",
             backup_path.display()
         )
     })?;
-    std::fs::rename(&temporary_path, &properties_path).map_err(|error| {
+    let file = std::fs::File::open(&temporary_path)
+        .map_err(|error| format!("No se pudo verificar el archivo temporal: {error}"))?;
+    file.sync_all()
+        .map_err(|error| format!("No se pudo sincronizar el archivo temporal: {error}"))?;
+    std::fs::rename(&temporary_path, properties_path).map_err(|error| {
         let _ = std::fs::remove_file(&temporary_path);
         format!(
             "El backup está guardado en {}, pero no se pudo reemplazar server.properties: {error}",
             backup_path.display()
         )
-    })?;
-
-    Ok(PerformanceSettingsSaveResult {
-        settings,
-        backup_path: backup_path.to_string_lossy().to_string(),
     })
+}
+
+fn record_properties_version(
+    app_handle: &AppHandle,
+    properties_path: &std::path::Path,
+    content: &str,
+    reason: &str,
+    backup_path: &std::path::Path,
+) -> Result<(), String> {
+    let conn = crate::database::get_db_connection(app_handle).map_err(|error| error.to_string())?;
+    conn.execute(
+        "INSERT INTO properties_history (id, file_path, content, reason, backup_path, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        rusqlite::params![
+            Uuid::new_v4().to_string(),
+            properties_path.to_string_lossy(),
+            content,
+            reason,
+            backup_path.to_string_lossy(),
+            chrono::Utc::now().to_rfc3339(),
+        ],
+    )
+    .map_err(|error| error.to_string())?;
+    Ok(())
+}
+
+fn preset_updates(preset: &str) -> Result<Vec<(&'static str, String)>, String> {
+    let values: &[(&str, &str)] = match preset {
+        "survival" => &[
+            ("gamemode", "survival"),
+            ("difficulty", "normal"),
+            ("allow-cheats", "false"),
+        ],
+        "creative" => &[
+            ("gamemode", "creative"),
+            ("difficulty", "normal"),
+            ("allow-cheats", "true"),
+        ],
+        "performance" => &[
+            ("view-distance", "10"),
+            ("tick-distance", "4"),
+            ("max-threads", "8"),
+        ],
+        "friends" => &[
+            ("allow-list", "false"),
+            ("max-players", "10"),
+            ("online-mode", "true"),
+        ],
+        _ => return Err(format!("Preset desconocido: {preset}")),
+    };
+    Ok(values
+        .iter()
+        .map(|(key, value)| (*key, (*value).to_string()))
+        .collect())
+}
+
+fn parse_properties(contents: &str) -> HashMap<String, String> {
+    contents
+        .lines()
+        .filter_map(|line| {
+            let trimmed = line.trim();
+            if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with('!') {
+                return None;
+            }
+            let (key, value) = trimmed.split_once('=')?;
+            Some((key.trim().to_string(), value.trim().to_string()))
+        })
+        .collect()
+}
+
+fn property_diff(contents: &str, updates: &[(&str, String)]) -> Vec<PropertyDiff> {
+    let current = parse_properties(contents);
+    updates
+        .iter()
+        .filter_map(|(key, proposed)| {
+            let old = current.get(*key).cloned();
+            (old.as_deref() != Some(proposed.as_str())).then_some(PropertyDiff {
+                key: (*key).to_string(),
+                current: old,
+                proposed: proposed.clone(),
+            })
+        })
+        .collect()
 }
 
 #[tauri::command]

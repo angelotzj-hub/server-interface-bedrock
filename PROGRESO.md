@@ -28,9 +28,9 @@ Servidor configurado: `C:\Users\Usuario\Downloads\bedrock-server-1.26.66.11231`
 
 ## Rutas finales
 
-- EXE: `src-tauri\target\release\server-bedrock-interface.exe` (24,453,632 bytes)
-- MSI: `src-tauri\target\release\bundle\msi\SERVER BEDROCK INTERFACE_1.0.0_x64_es-ES.msi` (11,010,048 bytes)
-- NSIS: `src-tauri\target\release\bundle\nsis\SERVER BEDROCK INTERFACE_1.0.0_x64-setup.exe` (5,927,560 bytes)
+- MSI entregado: `entrega\SERVER BEDROCK INTERFACE_1.0.0_x64_es-ES.msi` (8,605,696 bytes)
+- NSIS entregado: `entrega\SERVER BEDROCK INTERFACE_1.0.0_x64-setup.exe` (4,406,961 bytes)
+- El EXE Release se usó para las pruebas, pero `cargo clean` lo eliminó de `src-tauri\target`.
 - Log persistente: `%APPDATA%\com.serverbedrockinterface.app\logs\server-start.log`
 
 ## Registro de esta revisión
@@ -68,3 +68,22 @@ Servidor configurado: `C:\Users\Usuario\Downloads\bedrock-server-1.26.66.11231`
 - La UI impide el segundo inicio cuando el estado ya está ejecutándose (botón deshabilitado); no se forzó una segunda instancia sobre el mismo mundo productivo. La protección y el rechazo visible ante un proceso externo se habían comprobado en las pruebas anteriores documentadas arriba.
 - El MSI final no se instaló: el intento silencioso devolvió 1603 / MSI 1925 porque requiere privilegios de administrador. No se elevó ni se eludió esa restricción; la prueba con app instalada y NSIS instalado queda pendiente.
 - No hubo jugador real para probar kick/op/deop ni allowlist/blocklist.
+
+## Cierre rápido — 2026-12-04
+
+### Verificado en esta continuación
+
+- Dos ciclos completos con el EXE Release y la ruta real de producción. Ciclo 1: Bedrock PID 196108, Playit PID 196404; ciclo 2: Bedrock PID 198372, Playit PID 198200. En ambos, `Server started.` apareció, `list` respondió `There are 0/10 players online`, Playit reportó agente conectado y 2 túneles, y detener desde la UI dio código 0 sin procesos huérfanos.
+- Se recorrieron las 16 páginas disponibles de la aplicación Release; no se observaron excepciones JavaScript ni rechazos no controlados. Addons mostró 156 packs y Mundos, 1/1 mundos.
+- No existe una pestaña “Internos/Externos” en esta UI; esa vista/conteo no se pudo probar y queda pendiente, no se infiere a partir de otras pantallas.
+- Backup ZIP y restauración probados en una copia aislada: 10 archivos, 384,081 bytes; ZIP de 380,698 bytes, SHA-256 `4d2dc0369fb72261ed11938db26a703848156554f6d13c875a2a895e8f6c8b45`. Los 10 SHA-256 restaurados coincidieron con los originales y el marcador temporal desapareció. No se restauró el mundo productivo.
+- MSI y NSIS se generaron, copiaron a `entrega` y se verificó que el SHA-256 de cada copia coincide con el bundle generado. **No se instalaron**; la prueba en esta fase usó el EXE Release.
+- Se retiraron los dos archivos/registros de backup creados exclusivamente para la prueba aislada, la copia temporal del mundo, sus manifiestos y `server-bedrock-verify-target`.
+- `cargo clean` falló inicialmente porque Rust Analyzer mantenía abiertos dos DLL de macros. Tras confirmar que eran sus procesos `rust-analyzer-proc-macro-srv.exe` (PIDs 10112 y 8184), se cerraron esos helpers y `cargo clean` terminó: eliminó 25,136 archivos / 20.3 GiB y quitó `src-tauri\target`.
+
+### Pendiente / no verificado
+
+- MSI/NSIS generados, pero no instalados; no se probó la app instalada.
+- La vista “Internos/Externos” no existe en la navegación disponible.
+- No hubo jugador conectado; ninguna respuesta de `list` con 0 jugadores prueba conectividad externa.
+- Al cierre no se dejó ningún proceso de la app, Bedrock ni Playit en ejecución.

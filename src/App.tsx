@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { useAppStore } from './store';
@@ -17,11 +17,19 @@ import { PackTestPage } from './pages/PackTestPage';
 import { MigrationPage } from './pages/MigrationPage';
 import { PerformancePage } from './pages/PerformancePage';
 import { ToastContainer } from './components/ToastContainer';
+import { CommandPalette } from './components/CommandPalette';
+import { AutomationPage } from './pages/AutomationPage';
+import { PlayerPermissionsPage } from './pages/PlayerPermissionsPage';
+import { DoctorPage } from './pages/DoctorPage';
+import { FirstRunWizard } from './components/FirstRunWizard';
+import { StatisticsPage } from './pages/StatisticsPage';
 import type { AppConfig, ServerStatus, PlayitStatus, AddonInfo, WorldInfo, BackupInfo, ConsoleLog } from './types';
 import './styles/globals.css';
 
 function App() {
+  const [setupWizardOpen, setSetupWizardOpen] = useState(false);
   const {
+    config,
     setConfig,
     setServerStatus,
     setPlayitStatus,
@@ -34,10 +42,25 @@ function App() {
     addNotification,
   } = useAppStore();
 
+  useEffect(() => {
+    document.documentElement.dataset.theme = config?.theme === 'light' ? 'light' : 'dark';
+    const storedFontSize = Number(localStorage.getItem('console-font-size'));
+    if (Number.isFinite(storedFontSize) && storedFontSize >= 10 && storedFontSize <= 20) {
+      document.documentElement.style.setProperty('--console-font-size', `${storedFontSize}px`);
+    }
+  }, [config?.theme]);
+
+  useEffect(() => {
+    const openWizard = () => setSetupWizardOpen(true);
+    window.addEventListener('sbi-open-setup-wizard', openWizard);
+    return () => window.removeEventListener('sbi-open-setup-wizard', openWizard);
+  }, []);
+
   // Initialize app data
   useEffect(() => {
     const initApp = async () => {
       try {
+        await invoke<boolean>('start_automation_scheduler');
         const appConfig = await invoke<AppConfig>('get_config');
         setConfig(appConfig);
         
@@ -160,6 +183,30 @@ function App() {
           message: event.payload as string,
         });
       }));
+
+      unlistens.push(await listen('activity-log-error', (event) => {
+        addNotification({
+          type: 'warning',
+          title: 'Auditoría incompleta',
+          message: event.payload as string,
+        });
+      }));
+
+      unlistens.push(await listen('automation-webhook-error', (event) => {
+        addNotification({
+          type: 'warning',
+          title: 'No se pudo enviar el webhook',
+          message: event.payload as string,
+        });
+      }));
+
+      unlistens.push(await listen('automation-task-error', (event) => {
+        addNotification({
+          type: 'error',
+          title: 'Error del programador',
+          message: event.payload as string,
+        });
+      }));
       
       unlistens.push(await listen('world-restored', () => {
         invoke<WorldInfo[]>('list_worlds').then(setWorlds);
@@ -204,6 +251,14 @@ function App() {
         return <Dashboard />;
       case 'performance':
         return <PerformancePage />;
+      case 'automation':
+        return <AutomationPage />;
+      case 'permissions':
+        return <PlayerPermissionsPage />;
+      case 'doctor':
+        return <DoctorPage />;
+      case 'statistics':
+        return <StatisticsPage />;
       case 'addons':
         return <AddonsPage />;
       case 'worlds':
@@ -232,6 +287,11 @@ function App() {
   return (
     <div className="app">
       <Sidebar />
+      <FirstRunWizard
+        forceOpen={setupWizardOpen}
+        onDismiss={() => setSetupWizardOpen(false)}
+        onComplete={() => setSetupWizardOpen(false)}
+      />
       <div className="main-content">
         <TopBar />
         <main className="page-content">
@@ -239,6 +299,7 @@ function App() {
         </main>
       </div>
       <ToastContainer notifications={useAppStore.getState().notifications} onRemove={removeNotification} />
+      <CommandPalette />
     </div>
   );
 }

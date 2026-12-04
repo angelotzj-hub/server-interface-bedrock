@@ -1,23 +1,26 @@
-import { useState, useRef, useEffect } from 'react';
+import { useState, useRef, useEffect, useMemo } from 'react';
+import { invoke } from '@tauri-apps/api/core';
 import { useAppStore } from '../store';
+import type { ConsoleLog } from '../types';
 import { 
-  Trash2, Search, Terminal, 
-  Send, Loader2
+  Trash2, Search, Terminal, Send, Loader2, Pause, Play, Download
 } from 'lucide-react';
 import { formatDate } from '../utils/helpers';
 
 export function ConsolePage() {
-  const { consoleLogs, sendCommand, clearConsoleLogs, searchConsoleLogs, getConsoleStats } = useAppStore();
+  const { consoleLogs, sendCommand, clearConsoleLogs, searchConsoleLogs, getConsoleStats, addNotification } = useAppStore();
   const [logs, setLogs] = useState<typeof consoleLogs>([]);
   const [command, setCommand] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
-  const [levelFilter, setLevelFilter] = useState<'all' | 'info' | 'warn' | 'error' | 'command' | 'output'>('all');
+  const [playerFilter, setPlayerFilter] = useState('');
+  const [levelFilter, setLevelFilter] = useState<'all' | 'info' | 'warn' | 'error' | 'debug' | 'command' | 'output'>('all');
   const [sourceFilter, setSourceFilter] = useState<'all' | 'server' | 'playit' | 'system'>('all');
   const [autoScroll, setAutoScroll] = useState(true);
+  const [paused, setPaused] = useState(false);
   const [loading, setLoading] = useState(false);
   const [stats, setStats] = useState<any>(null);
   const logsEndRef = useRef<HTMLDivElement>(null);
-  const commandHistory: string[] = [];
+  const commandHistory = useRef<string[]>([]);
   const [historyIndex, setHistoryIndex] = useState(-1);
   const inputRef = useRef<HTMLInputElement>(null);
 
@@ -35,16 +38,17 @@ export function ConsolePage() {
 
   useEffect(() => {
     // Subscribe to store logs
-    setLogs(consoleLogs);
-  }, [consoleLogs]);
+    if (!paused) setLogs(consoleLogs);
+  }, [consoleLogs, paused]);
 
   const loadLogs = async () => {
     setLoading(true);
     try {
-      const data = await invoke<ConsoleLog[]>('get_console_logs', { limit: 500 });
+      const data = await invoke<ConsoleLog[]>('get_console_logs', { limit: 5000 });
       setLogs(data);
     } catch (error) {
       console.error('Failed to load logs:', error);
+      addNotification({ type: 'error', title: 'No se pudieron cargar los logs', message: String(error) });
     } finally {
       setLoading(false);
     }
@@ -64,28 +68,30 @@ export function ConsolePage() {
     if (!command.trim()) return;
 
     try {
-      await sendCommand(command);
-      commandHistory.unshift(command);
-      if (commandHistory.length > 50) commandHistory.pop();
+      const sent = await sendCommand(command);
+      if (!sent) throw new Error('El servidor no aceptó el comando.');
+      commandHistory.current.unshift(command);
+      if (commandHistory.current.length > 50) commandHistory.current.pop();
       setCommand('');
       setHistoryIndex(-1);
     } catch (error) {
       console.error('Failed to send command:', error);
+      addNotification({ type: 'error', title: 'No se pudo enviar el comando', message: String(error) });
     }
   };
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
     if (e.key === 'ArrowUp') {
       e.preventDefault();
-      if (historyIndex < commandHistory.length - 1) {
+      if (historyIndex < commandHistory.current.length - 1) {
         setHistoryIndex(prev => prev + 1);
-        setCommand(commandHistory[historyIndex + 1]);
+        setCommand(commandHistory.current[historyIndex + 1]);
       }
     } else if (e.key === 'ArrowDown') {
       e.preventDefault();
       if (historyIndex > 0) {
         setHistoryIndex(prev => prev - 1);
-        setCommand(commandHistory[historyIndex - 1]);
+        setCommand(commandHistory.current[historyIndex - 1]);
       } else if (historyIndex === 0) {
         setHistoryIndex(-1);
         setCommand('');
@@ -108,20 +114,37 @@ export function ConsolePage() {
     }
     setLoading(true);
     try {
-      const data = await searchConsoleLogs(searchQuery, 500);
+      const data = await searchConsoleLogs(searchQuery, 5000);
       setLogs(data);
     } catch (error) {
       console.error('Search failed:', error);
+      addNotification({ type: 'error', title: 'Falló la búsqueda de logs', message: String(error) });
     } finally {
       setLoading(false);
     }
   };
 
-  const filteredLogs = logs.filter(log => {
+  const filteredLogs = useMemo(() => logs.filter(log => {
     const matchesLevel = levelFilter === 'all' || log.level === levelFilter;
     const matchesSource = sourceFilter === 'all' || log.source === sourceFilter;
-    return matchesLevel && matchesSource;
-  });
+    const needle = playerFilter.trim().toLocaleLowerCase();
+    const matchesPlayer = !needle
+      || `${log.message} ${log.raw_line || ''}`.toLocaleLowerCase().includes(needle);
+    return matchesLevel && matchesSource && matchesPlayer;
+  }), [levelFilter, logs, playerFilter, sourceFilter]);
+
+  const exportSelection = () => {
+    if (filteredLogs.length === 0) return;
+    const content = filteredLogs
+      .map(log => `${log.timestamp} [${log.level.toUpperCase()}] [${log.source}] ${log.message}`)
+      .join('\r\n');
+    const url = URL.createObjectURL(new Blob([content], { type: 'text/plain;charset=utf-8' }));
+    const anchor = document.createElement('a');
+    anchor.href = url;
+    anchor.download = `server-bedrock-logs-${new Date().toISOString().replace(/[:.]/g, '-')}.txt`;
+    anchor.click();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
 
   const getLevelBadge = (level: string) => {
     const badges: Record<string, { label: string; class: string }> = {
@@ -159,6 +182,14 @@ export function ConsolePage() {
                 <Loader2 size={16} className={loading ? 'animate-spin' : ''} />
                 <span>Recargar</span>
               </button>
+              <button className="btn btn-secondary btn-sm" onClick={() => setPaused(value => !value)}>
+                {paused ? <Play size={16} /> : <Pause size={16} />}
+                <span>{paused ? 'Reanudar' : 'Pausar'}</span>
+              </button>
+              <button className="btn btn-secondary btn-sm" onClick={exportSelection} disabled={!filteredLogs.length}>
+                <Download size={16} />
+                <span>Exportar selección</span>
+              </button>
             </div>
             
             <div style={{ display: 'flex', gap: '8px' }}>
@@ -167,6 +198,7 @@ export function ConsolePage() {
                 <option value="error">Error</option>
                 <option value="warn">Advertencia</option>
                 <option value="info">Info</option>
+                <option value="debug">Debug</option>
                 <option value="command">Comando</option>
                 <option value="output">Salida</option>
               </select>
@@ -195,6 +227,16 @@ export function ConsolePage() {
               <Search size={16} />
               <span>Buscar</span>
             </button>
+
+            <input
+              type="search"
+              className="form-input"
+              placeholder="Filtrar por jugador..."
+              aria-label="Filtrar logs por jugador"
+              value={playerFilter}
+              onChange={(event) => setPlayerFilter(event.target.value)}
+              style={{ width: 190 }}
+            />
 
             <label style={{ display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer', color: 'var(--text-secondary)', fontSize: '0.875rem' }}>
               <input
@@ -228,7 +270,7 @@ export function ConsolePage() {
                   className={`console-line ${getLevelBadge(log.level).class.replace('badge-', '')} ${getSourceBadge(log.source).class.replace('badge-', '')}`}
                   style={{ 
                     fontFamily: 'JetBrains Mono, monospace',
-                    fontSize: '0.75rem',
+                    fontSize: 'var(--console-font-size)',
                     lineHeight: 1.5,
                     padding: '2px 8px',
                     borderRadius: '4px',
@@ -299,6 +341,3 @@ export function ConsolePage() {
     </div>
   );
 }
-
-import { invoke } from '@tauri-apps/api/core';
-import type { ConsoleLog } from '../types';

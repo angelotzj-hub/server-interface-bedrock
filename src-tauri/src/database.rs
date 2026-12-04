@@ -103,6 +103,59 @@ pub fn init_database(app_handle: &tauri::AppHandle) -> Result<()> {
     )?;
 
     conn.execute(
+        "CREATE TABLE IF NOT EXISTS backup_settings (
+            id INTEGER PRIMARY KEY CHECK (id = 1),
+            destination TEXT NOT NULL DEFAULT '',
+            retention_count INTEGER NOT NULL DEFAULT 20,
+            max_total_bytes INTEGER NOT NULL DEFAULT 5368709120
+        )",
+        [],
+    )?;
+    conn.execute("INSERT OR IGNORE INTO backup_settings (id) VALUES (1)", [])?;
+
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS properties_history (
+            id TEXT PRIMARY KEY,
+            file_path TEXT NOT NULL,
+            content TEXT NOT NULL,
+            reason TEXT NOT NULL,
+            backup_path TEXT NOT NULL,
+            created_at TEXT NOT NULL DEFAULT (datetime('now'))
+        )",
+        [],
+    )?;
+
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS activity_log (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            actor TEXT NOT NULL,
+            action TEXT NOT NULL,
+            result TEXT NOT NULL,
+            detail TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL DEFAULT (datetime('now'))
+        );
+        CREATE TABLE IF NOT EXISTS server_sessions (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            pid INTEGER NOT NULL,
+            started_at TEXT NOT NULL DEFAULT (datetime('now')),
+            ended_at TEXT,
+            exit_code INTEGER
+        );
+        CREATE TABLE IF NOT EXISTS player_sessions (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            name TEXT NOT NULL,
+            xuid TEXT,
+            started_at TEXT NOT NULL DEFAULT (datetime('now')),
+            ended_at TEXT
+        );
+        CREATE TABLE IF NOT EXISTS server_statistics (
+            id INTEGER PRIMARY KEY CHECK (id = 1),
+            peak_players INTEGER NOT NULL DEFAULT 0
+        );
+        INSERT OR IGNORE INTO server_statistics (id) VALUES (1);",
+    )?;
+
+    conn.execute(
         "CREATE TABLE IF NOT EXISTS console_logs (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             timestamp TEXT NOT NULL DEFAULT (datetime('now')),

@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
+import { invoke } from '@tauri-apps/api/core';
 import type {
   AppConfig,
   AddonInfo,
@@ -173,10 +174,8 @@ interface Notification {
   duration?: number;
 }
 
-const invokeAction = async <T,>(command: string, args?: any): Promise<T> => {
-  const { invoke } = await import('@tauri-apps/api/core');
-  return invoke<T>(command, args);
-};
+const invokeAction = <T,>(command: string, args?: any): Promise<T> =>
+  invoke<T>(command, args);
 
 const reportServerActionError = (
   action: string,

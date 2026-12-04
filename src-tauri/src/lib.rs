@@ -1,15 +1,20 @@
 // Prevents additional console window on Windows in release, DO NOT REMOVE!!
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod activity;
 mod addons;
+mod automation;
+mod backup_archive;
 mod backups;
 mod commands;
 mod config;
 mod console;
 mod curseforge;
 mod database;
+mod diagnostics;
 mod models;
 mod performance;
+mod permissions;
 mod playit;
 mod server;
 mod utils;
@@ -54,6 +59,18 @@ pub fn run() {
             performance::get_performance_settings,
             performance::save_performance_settings,
             performance::get_server_process_metrics,
+            performance::preview_property_preset,
+            performance::apply_property_preset,
+            performance::get_properties_history,
+            performance::compare_properties_version,
+            performance::revert_properties_version,
+            diagnostics::validate_server_setup,
+            diagnostics::get_doctor_report,
+            activity::get_activity_log,
+            activity::get_server_statistics,
+            activity::get_recent_crash_reports,
+            permissions::get_player_permissions,
+            permissions::save_player_permissions,
             server::start_server,
             server::stop_server,
             server::restart_server,
@@ -106,6 +123,20 @@ pub fn run() {
             backups::get_backup_details,
             backups::verify_backup,
             backups::create_full_backup,
+            backups::get_backup_policy,
+            backups::set_backup_policy,
+            backups::get_backup_rotation_plan,
+            backups::apply_backup_rotation,
+            automation::get_automation_webhook_status,
+            automation::save_automation_webhook,
+            automation::test_automation_webhook,
+            automation::list_automation_tasks,
+            automation::save_automation_task,
+            automation::set_automation_task_enabled,
+            automation::delete_automation_task,
+            automation::list_automation_executions,
+            automation::run_due_automation_tasks,
+            automation::start_automation_scheduler,
             // Console commands
             console::get_console_logs,
             console::send_command,

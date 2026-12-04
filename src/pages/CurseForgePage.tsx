@@ -1,4 +1,5 @@
 import { useState, useEffect } from 'react';
+import { invoke } from '@tauri-apps/api/core';
 import { useAppStore } from '../store';
 import type { CurseForgeCategory } from '../types';
 import { 
@@ -32,7 +33,6 @@ export function CurseForgePage() {
 
   const loadCategories = async () => {
     try {
-      const { invoke } = await import('@tauri-apps/api/core');
       const categories = await invoke<CurseForgeCategory[]>('curseforge_get_categories');
       setCurseforgeCategories(categories);
     } catch (error) {

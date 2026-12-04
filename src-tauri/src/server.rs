@@ -278,6 +278,28 @@ pub async fn start_server(
         .await);
     }
 
+    let setup = crate::diagnostics::validate_server_setup(
+        config.server_path.clone(),
+        Some(config.server_executable.clone()),
+    )
+    .await
+    .map_err(|error| error.to_string())?;
+    if !setup.valid {
+        let problems = setup
+            .findings
+            .iter()
+            .filter(|finding| finding.severity == "error")
+            .map(|finding| format!("{}: {}", finding.title, finding.message))
+            .collect::<Vec<_>>()
+            .join("\n");
+        return Err(record_start_failure(
+            &app_handle,
+            &state,
+            format!("La configuración del servidor no es válida:\n{problems}"),
+        )
+        .await);
+    }
+
     let props = read_server_properties(&server_dir).unwrap_or_default();
     let server_port = props
         .get("server-port")
@@ -435,6 +457,18 @@ pub async fn start_server(
                     *h.server_state.lock().unwrap() = "En ejecución".to_string();
                     if !already {
                         let _ = app.emit("server-started", ());
+                        crate::automation::dispatch_automation_webhook_event(
+                            app.clone(),
+                            crate::automation::AutomationWebhookEvent::ServerStarted,
+                        );
+                        if let Err(error) = crate::activity::record_server_started(&app, pid) {
+                            log_to_console(
+                                &app,
+                                "system",
+                                "error",
+                                &format!("No se pudo registrar el inicio: {error}"),
+                            );
+                        }
                     }
                 }
 
@@ -443,6 +477,26 @@ pub async fn start_server(
                     || line.contains("players online:")
                 {
                     let _ = app.emit("server-players-updated", line.clone());
+                    if let Err(error) = crate::activity::record_player_log_line(&app, &line) {
+                        log_to_console(
+                            &app,
+                            "system",
+                            "error",
+                            &format!("No se pudo registrar actividad de jugadores: {error}"),
+                        );
+                    }
+                    if let Some((connected, player_name)) = player_event(&line) {
+                        let event = if connected {
+                            crate::automation::AutomationWebhookEvent::PlayerConnected {
+                                player_name,
+                            }
+                        } else {
+                            crate::automation::AutomationWebhookEvent::PlayerDisconnected {
+                                player_name,
+                            }
+                        };
+                        crate::automation::dispatch_automation_webhook_event(app.clone(), event);
+                    }
                 }
             }
         });
@@ -479,13 +533,32 @@ pub async fn start_server(
         let h = handles.clone();
         let app = app_handle.clone();
         tokio::spawn(async move {
-            let (exit_code, exit_error) = match child.wait().await {
-                Ok(status) => (status.code().unwrap_or(-1), None),
-                Err(error) => (-1, Some(error.to_string())),
+            let mut last_process_metrics = crate::activity::capture_process_snapshot(pid);
+            let (exit_code, exit_error) = loop {
+                tokio::select! {
+                    status = child.wait() => {
+                        break match status {
+                            Ok(status) => (status.code().unwrap_or(-1), None),
+                            Err(error) => (-1, Some(error.to_string())),
+                        };
+                    }
+                    _ = tokio::time::sleep(Duration::from_secs(1)) => {
+                        if let Some(snapshot) = crate::activity::capture_process_snapshot(pid) {
+                            last_process_metrics = Some(snapshot);
+                        }
+                    }
+                }
             };
 
             let was_started = *h.server_started.lock().unwrap();
             let was_stopping = *h.stop_requested.lock().unwrap();
+            let recent_lines = h
+                .last_lines
+                .lock()
+                .unwrap()
+                .iter()
+                .cloned()
+                .collect::<Vec<_>>();
 
             *h.exit_code.lock().unwrap() = Some(exit_code);
             *h.pid.lock().unwrap() = None;
@@ -521,6 +594,34 @@ pub async fn start_server(
                     ),
                 );
             }
+            if let Err(error) = crate::activity::record_server_exited(
+                &app,
+                pid,
+                exit_code,
+                was_stopping,
+                &recent_lines,
+                last_process_metrics,
+            ) {
+                log_to_console(
+                    &app,
+                    "system",
+                    "error",
+                    &format!("No se pudo registrar el cierre/caída del servidor: {error}"),
+                );
+            }
+            if was_stopping || exit_code == 0 {
+                crate::automation::dispatch_automation_webhook_event(
+                    app.clone(),
+                    crate::automation::AutomationWebhookEvent::ServerStopped,
+                );
+            } else {
+                crate::automation::dispatch_automation_webhook_event(
+                    app.clone(),
+                    crate::automation::AutomationWebhookEvent::ServerCrashed {
+                        exit_code: Some(exit_code),
+                    },
+                );
+            }
 
             let _ = app.emit(
                 "server-exited",
@@ -539,6 +640,7 @@ pub async fn start_server(
                     "error",
                     &h.last_error.lock().unwrap().clone().unwrap_or_default(),
                 );
+                sync_auto_playit(&app, false).await;
             }
         });
     }
@@ -556,6 +658,7 @@ pub async fn start_server(
         );
     }
 
+    sync_auto_playit(&app_handle, true).await;
     get_server_status(app_handle, state).await
 }
 
@@ -627,7 +730,69 @@ pub async fn stop_server(
         }
     }
 
+    sync_auto_playit(&app_handle, false).await;
     get_server_status(app_handle, state).await
+}
+
+async fn sync_auto_playit(app_handle: &AppHandle, start: bool) {
+    let auto_start = match get_server_config(app_handle) {
+        Ok(config) => config.auto_start_playit,
+        Err(error) => {
+            log_to_console(
+                app_handle,
+                "system",
+                "error",
+                &format!(
+                    "No se pudo leer la configuración para sincronizar Playit: {}",
+                    error
+                ),
+            );
+            return;
+        }
+    };
+    if !auto_start {
+        return;
+    }
+
+    let Some(state) = app_handle.try_state::<crate::playit::PlayitProcessState>() else {
+        log_to_console(
+            app_handle,
+            "system",
+            "error",
+            "No se pudo acceder al estado de Playit para sincronizarlo con el servidor.",
+        );
+        return;
+    };
+
+    let result = if start {
+        crate::playit::start_playit(app_handle.clone(), state).await
+    } else {
+        crate::playit::stop_playit(app_handle.clone(), state).await
+    };
+    match result {
+        Ok(status) if status.is_running == start => {}
+        Ok(status) => log_to_console(
+            app_handle,
+            "system",
+            "error",
+            &format!(
+                "Playit no alcanzó el estado esperado al {}: {} (PID: {}).",
+                if start { "iniciar" } else { "detener" },
+                status.tunnel_state,
+                status.pid.map(|pid| pid.to_string()).unwrap_or_default()
+            ),
+        ),
+        Err(error) => log_to_console(
+            app_handle,
+            "system",
+            "error",
+            &format!(
+                "No se pudo {} Playit automáticamente: {}",
+                if start { "iniciar" } else { "detener" },
+                error
+            ),
+        ),
+    }
 }
 
 #[tauri::command]
@@ -673,7 +838,15 @@ async fn record_start_failure(
             message, error
         ),
     };
-    record_start_error(app_handle, state, message)
+    let message = record_start_error(app_handle, state, message);
+    crate::automation::dispatch_automation_webhook_event(
+        app_handle.clone(),
+        crate::automation::AutomationWebhookEvent::Alert {
+            title: "No se pudo iniciar el servidor".to_string(),
+            message: message.clone(),
+        },
+    );
+    message
 }
 
 async fn append_server_start_log(app_handle: &AppHandle, entry: &str) -> Result<()> {
@@ -1582,6 +1755,18 @@ fn parse_connected_players<'a>(lines: impl IntoIterator<Item = &'a str>) -> Vec<
     let mut players: Vec<PlayerInfo> = connected.into_values().collect();
     players.sort_by(|left, right| left.name.cmp(&right.name));
     players
+}
+
+fn player_event(line: &str) -> Option<(bool, String)> {
+    let (connected, rest) = line
+        .split_once("Player connected: ")
+        .map(|(_, rest)| (true, rest))
+        .or_else(|| {
+            line.split_once("Player disconnected: ")
+                .map(|(_, rest)| (false, rest))
+        })?;
+    let name = rest.split(',').next()?.trim();
+    (!name.is_empty()).then(|| (connected, name.to_string()))
 }
 
 fn build_error_hint(status: &ServerStatus) -> Option<String> {

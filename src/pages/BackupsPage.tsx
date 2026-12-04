@@ -1,4 +1,5 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
+import { invoke } from '@tauri-apps/api/core';
 import { useAppStore } from '../store';
 import type { BackupInfo, BackupVerificationResult } from '../types';
 import {
@@ -12,7 +13,8 @@ import { formatBytes, formatDate, getBackupTypeLabel, getBackupStatusLabel } fro
 export function BackupsPage() {
   const {
     backups, restoreWorldBackup, deleteBackup, verifyBackup, refreshBackups,
-    scanWorlds, createFullBackup, selectBackupFile, selectDirectory
+    scanWorlds, createFullBackup, selectBackupFile, selectDirectory, serverStatus,
+    addNotification,
   } = useAppStore();
   const [searchQuery, setSearchQuery] = useState('');
   const [typeFilter, setTypeFilter] = useState<'all' | 'world' | 'addons' | 'full' | 'config'>('all');
@@ -25,6 +27,78 @@ export function BackupsPage() {
   const [restoringBackup, setRestoringBackup] = useState<string | null>(null);
   const [importingBackup, setImportingBackup] = useState(false);
   const [selectingBackupDest, setSelectingBackupDest] = useState(false);
+  const [backupDestination, setBackupDestination] = useState('');
+  const [retentionCount, setRetentionCount] = useState(20);
+  const [maxTotalGb, setMaxTotalGb] = useState(5);
+  const [savingPolicy, setSavingPolicy] = useState(false);
+  const [rotationCandidateCount, setRotationCandidateCount] = useState(0);
+
+  useEffect(() => {
+    void loadBackupPolicy();
+  }, []);
+
+  const loadBackupPolicy = async () => {
+    try {
+      const policy = await invoke<{ destination: string; retention_count: number; max_total_bytes: number }>('get_backup_policy');
+      setBackupDestination(policy.destination);
+      setRetentionCount(policy.retention_count);
+      setMaxTotalGb(policy.max_total_bytes === 0 ? 0 : policy.max_total_bytes / 1024 ** 3);
+    } catch (error) {
+      addNotification({ type: 'error', title: 'No se pudo cargar la política de backups', message: String(error) });
+    }
+  };
+
+  const saveBackupPolicy = async (destination = backupDestination) => {
+    setSavingPolicy(true);
+    try {
+      const policy = await invoke<{ destination: string; retention_count: number; max_total_bytes: number }>(
+        'set_backup_policy',
+        {
+          destination,
+          retentionCount,
+          maxTotalBytes: maxTotalGb === 0 ? 0 : Math.round(maxTotalGb * 1024 ** 3),
+        },
+      );
+      setBackupDestination(policy.destination);
+      addNotification({ type: 'success', title: 'Política guardada', message: 'Rotación y destino de backups actualizados.' });
+    } catch (error) {
+      addNotification({ type: 'error', title: 'No se pudo guardar la política', message: String(error) });
+    } finally {
+      setSavingPolicy(false);
+    }
+  };
+
+  const reviewRotation = async () => {
+    try {
+      const plan = await invoke<{
+        total_count: number;
+        total_bytes: number;
+        retention_count: number;
+        max_total_bytes: number;
+        candidates: BackupInfo[];
+      }>('get_backup_rotation_plan');
+      setRotationCandidateCount(plan.candidates.length);
+      if (plan.candidates.length === 0) {
+        alert('La rotación está dentro de los límites. No hay backups antiguos que retirar.');
+        return;
+      }
+      const candidates = plan.candidates.map((item) => `• ${item.name} (${formatBytes(item.size_bytes)})`).join('\n');
+      const confirmed = window.confirm(
+        `El almacenamiento actual es ${formatBytes(plan.total_bytes)} en ${plan.total_count} backups. ` +
+        `La política conserva ${plan.retention_count} y limita el total a ${plan.max_total_bytes === 0 ? 'sin límite' : formatBytes(plan.max_total_bytes)}.\n\n` +
+        `Se propone borrar:\n${candidates}\n\n¿Retirar estos backups antiguos?`
+      );
+      if (!confirmed) return;
+      const removed = await invoke<number>('apply_backup_rotation', {
+        backupIds: plan.candidates.map((item) => item.id),
+      });
+      await refreshBackups();
+      setRotationCandidateCount(0);
+      addNotification({ type: 'success', title: 'Rotación completada', message: `Se retiraron ${removed} backups confirmados.` });
+    } catch (error) {
+      addNotification({ type: 'error', title: 'No se pudo aplicar la rotación', message: String(error) });
+    }
+  };
 
   const filteredBackups = backups.filter(backup => {
     const matchesSearch = backup.name.toLowerCase().includes(searchQuery.toLowerCase());
@@ -39,8 +113,10 @@ export function BackupsPage() {
     setCreatingBackup(true);
     try {
       await createFullBackup();
+      await refreshBackups();
+      await reviewRotation();
     } catch (error) {
-      console.error('Full backup failed:', error);
+      addNotification({ type: 'error', title: 'Falló el backup completo', message: String(error) });
     } finally {
       setCreatingBackup(false);
     }
@@ -65,7 +141,7 @@ export function BackupsPage() {
     try {
       const path = await selectDirectory();
       if (path) {
-        console.log('Backup destination selected:', path);
+        await saveBackupPolicy(path);
       }
     } catch (error) {
       console.error('Failed to select backup destination:', error);
@@ -101,7 +177,7 @@ export function BackupsPage() {
       }
 
       const confirmed = window.confirm(
-        `La estructura del backup se validó (${verification.file_count} archivos, ${formatBytes(verification.size_bytes)}). ` +
+        `La integridad se validó (${verification.file_count} archivos, ZIP ${formatBytes(verification.size_bytes)}, contenido ${formatBytes(verification.uncompressed_size_bytes)}). ` +
         `La restauración creará primero un backup del mundo actual. Si el servidor está activo, se detendrá y quedará detenido. ` +
         `¿Restaurar "${backup.name}"?`
       );
@@ -130,7 +206,7 @@ export function BackupsPage() {
         </div>
         
         <div style={{ display: 'flex', gap: '12px' }}>
-          <button className="btn btn-primary" onClick={handleCreateFullBackup} disabled={creatingBackup}>
+          <button className="btn btn-primary" onClick={handleCreateFullBackup} disabled={creatingBackup || serverStatus.is_running}>
             <RotateCcw size={18} className={creatingBackup ? 'animate-spin' : ''} />
             <span>Backup Completo</span>
           </button>
@@ -142,6 +218,41 @@ export function BackupsPage() {
             <Save size={18} />
             <span>Destino Backup</span>
           </button>
+        </div>
+      </div>
+
+      <div className="card" style={{ marginBottom: '24px' }}>
+        <div className="card-header">
+          <h2 className="card-title">Destino y rotación</h2>
+        </div>
+        <div className="card-content">
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))', gap: 16, alignItems: 'end' }}>
+            <div>
+              <label className="form-label">Conservar los últimos backups</label>
+              <input className="form-input" type="number" min="1" max="1000" value={retentionCount}
+                onChange={(event) => setRetentionCount(Number(event.target.value))} />
+            </div>
+            <div>
+              <label className="form-label">Límite total (GiB; 0 = sin límite)</label>
+              <input className="form-input" type="number" min="0" step="0.5" value={maxTotalGb}
+                onChange={(event) => setMaxTotalGb(Number(event.target.value))} />
+            </div>
+            <div>
+              <label className="form-label">Carpeta destino (vacío = predeterminada)</label>
+              <button className="btn btn-secondary" onClick={handleSelectBackupDestination} disabled={savingPolicy || selectingBackupDest}>
+                <FolderOpen size={16} /><span>{selectingBackupDest ? 'Validando...' : 'Elegir otra carpeta/disco'}</span>
+              </button>
+            </div>
+            <button className="btn btn-primary" onClick={() => void saveBackupPolicy()} disabled={savingPolicy}>
+              <Save size={16} /><span>{savingPolicy ? 'Guardando...' : 'Guardar política'}</span>
+            </button>
+            <button className="btn btn-secondary" onClick={() => void reviewRotation()}>
+              <Trash2 size={16} /><span>Revisar rotación ({rotationCandidateCount})</span>
+            </button>
+          </div>
+          <p style={{ color: 'var(--text-secondary)', marginTop: 12 }}>
+            Antes de borrar backups antiguos, la app muestra la lista y exige confirmación. El backup completo solo se permite con el servidor detenido.
+          </p>
         </div>
       </div>
 
@@ -362,8 +473,10 @@ export function BackupsPage() {
                             <div style={{ fontWeight: 500 }}>{verificationResult.file_count}</div>
                           </div>
                           <div>
-                            <div style={{ color: 'var(--text-muted)' }}>Tamaño Total</div>
-                            <div style={{ fontWeight: 500 }}>{formatBytes(verificationResult.size_bytes)}</div>
+                            <div style={{ color: 'var(--text-muted)' }}>ZIP / contenido</div>
+                            <div style={{ fontWeight: 500 }}>
+                              {formatBytes(verificationResult.size_bytes)} / {formatBytes(verificationResult.uncompressed_size_bytes)}
+                            </div>
                           </div>
                           <div>
                             <div style={{ color: 'var(--text-muted)' }}>Estado</div>
@@ -382,8 +495,10 @@ export function BackupsPage() {
                             </ul>
                           </div>
                         )}
-                        <div style={{ marginTop: '12px', color: 'var(--text-muted)', fontSize: '0.75rem' }}>
-                          Validación estructural y de tamaño; no es una verificación criptográfica por hash.
+                        <div style={{ marginTop: '12px', color: 'var(--text-muted)', fontSize: '0.75rem', wordBreak: 'break-all' }}>
+                          {verificationResult.archive_sha256
+                            ? `Manifiesto SHA-256 verificado. Hash del ZIP: ${verificationResult.archive_sha256}`
+                            : 'Backup heredado: validación estructural y de tamaño; no contiene manifiesto SHA-256.'}
                         </div>
                       </div>
                     )}

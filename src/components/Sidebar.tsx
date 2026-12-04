@@ -1,11 +1,15 @@
 import { useAppStore } from '../store';
 import { 
-  Home, Package, Globe, Users, Terminal, Server, Database, Settings, ShoppingBag, FlaskConical, ArrowRight, Gauge
+  Home, Package, Globe, Users, Terminal, Server, Database, Settings, ShoppingBag, FlaskConical, ArrowRight, Gauge, CalendarClock, ShieldCheck, Stethoscope, BarChart3
 } from 'lucide-react';
 
 const navItems = [
   { id: 'dashboard', icon: Home, label: 'Inicio' },
   { id: 'performance', icon: Gauge, label: 'Rendimiento' },
+  { id: 'automation', icon: CalendarClock, label: 'Tareas y webhook' },
+  { id: 'permissions', icon: ShieldCheck, label: 'Permisos' },
+  { id: 'doctor', icon: Stethoscope, label: 'Doctor' },
+  { id: 'statistics', icon: BarChart3, label: 'Estadísticas' },
   { id: 'addons', icon: Package, label: 'Addons' },
   { id: 'curseforge', icon: ShoppingBag, label: 'CurseForge' },
   { id: 'packtest', icon: FlaskConical, label: 'Prueba de Packs' },

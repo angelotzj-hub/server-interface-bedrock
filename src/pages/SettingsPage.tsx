@@ -1,4 +1,5 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
+import { invoke } from '@tauri-apps/api/core';
 import { useAppStore } from '../store';
 import {
   FolderOpen, Save, Server, HardDrive, Database,
@@ -28,11 +29,20 @@ export function SettingsPage() {
   const [language, setLanguage] = useState(config?.language || 'es');
   const [autoRefresh, setAutoRefresh] = useState(config?.auto_refresh_interval || 5000);
   const [showDemoData, setShowDemoData] = useState(config?.show_demo_data ?? true);
+  const [consoleFontSize, setConsoleFontSize] = useState(() => {
+    const saved = Number(localStorage.getItem('console-font-size'));
+    return Number.isFinite(saved) && saved >= 10 && saved <= 20 ? saved : 13;
+  });
   const [detecting, setDetecting] = useState(false);
   const [detectionResult, setDetectionResult] = useState<any>(null);
   const [saving, setSaving] = useState(false);
   const [addonsDir, setAddonsDir] = useState('');
   const [migrationDir, setMigrationDir] = useState('');
+
+  useEffect(() => {
+    document.documentElement.style.setProperty('--console-font-size', `${consoleFontSize}px`);
+    localStorage.setItem('console-font-size', String(consoleFontSize));
+  }, [consoleFontSize]);
   const [desktopPath, setDesktopPath] = useState('');
   // Validation states
   const [serverPathValid, setServerPathValid] = useState<boolean | null>(null);
@@ -109,7 +119,6 @@ export function SettingsPage() {
 
   const detectPlayitInPath = async (serverPath: string): Promise<{ found: boolean; path: string; is_authenticated: boolean; config_exists: boolean }> => {
     try {
-      const { invoke } = await import('@tauri-apps/api/core');
       return await invoke('detect_playit', { serverPath });
     } catch (error) {
       return { found: false, path: '', is_authenticated: false, config_exists: false };
@@ -134,7 +143,6 @@ export function SettingsPage() {
       updateConfig('show_demo_data', showDemoData);
 
       // Update playit config
-      const { invoke } = await import('@tauri-apps/api/core');
       await invoke('update_playit_config_cmd', { executablePath: playitPath });
 
       alert('Configuración guardada correctamente');
@@ -148,7 +156,6 @@ export function SettingsPage() {
 
   const loadPaths = async () => {
     try {
-      const { invoke } = await import('@tauri-apps/api/core');
       const [addons, migration, desktop] = await Promise.all([
         invoke<string>('get_addons_directory'),
         invoke<string>('get_migration_backup_dir'),
@@ -165,9 +172,9 @@ export function SettingsPage() {
   const getValidationIcon = (valid: boolean | null) => {
     if (valid === null) return <Info size={16} style={{ color: 'var(--text-muted)' }} />;
     return valid ? (
-      <CheckCircle size={16} style={{ color: 'var(--color-success)' }} />
+      <CheckCircle size={16} style={{ color: 'var(--status-running)' }} />
     ) : (
-      <AlertCircle size={16} style={{ color: 'var(--color-danger)' }} />
+      <AlertCircle size={16} style={{ color: 'var(--status-stopped)' }} />
     );
   };
 
@@ -481,6 +488,19 @@ export function SettingsPage() {
               </select>
             </div>
             <div>
+              <label className="form-label">Tamaño de fuente de la consola: {consoleFontSize}px</label>
+              <input
+                type="range"
+                min="10"
+                max="20"
+                step="1"
+                value={consoleFontSize}
+                onChange={(event) => setConsoleFontSize(Number(event.target.value))}
+                aria-label="Tamaño de fuente de la consola"
+                style={{ width: '100%' }}
+              />
+            </div>
+            <div>
               <label className="form-label">Idioma</label>
               <select value={language} onChange={(e) => setLanguage(e.target.value)} className="form-select">
                 <option value="es">Español</option>
@@ -488,6 +508,20 @@ export function SettingsPage() {
               </select>
             </div>
           </div>
+        </div>
+      </div>
+
+      <div className="card" style={{ marginBottom: '24px' }}>
+        <div className="card-header">
+          <h2 className="card-title">Atajos de teclado</h2>
+        </div>
+        <div className="card-content">
+          <ul style={{ color: 'var(--text-secondary)', lineHeight: 1.9, paddingLeft: 20 }}>
+            <li><kbd>Ctrl+K</kbd>: abrir o cerrar la paleta de comandos.</li>
+            <li><kbd>Ctrl+1</kbd>–<kbd>Ctrl+9</kbd>: ir a una de las primeras nueve pestañas; las demás están disponibles desde la paleta.</li>
+            <li><kbd>Esc</kbd>: cerrar diálogos y la paleta.</li>
+            <li>En Consola, <kbd>↑</kbd>/<kbd>↓</kbd>: recorrer el historial de comandos.</li>
+          </ul>
         </div>
       </div>
 

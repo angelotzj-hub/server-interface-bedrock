@@ -126,9 +126,30 @@ export interface BackupVerificationResult {
   exists: boolean;
   backup_path: string;
   size_bytes: number;
+  uncompressed_size_bytes: number;
   file_count: number;
+  archive_sha256: string;
   is_complete: boolean;
   errors: string[];
+}
+
+export interface PropertyDiff {
+  key: string;
+  current: string | null;
+  proposed: string;
+}
+
+export interface PropertiesVersion {
+  id: string;
+  created_at: string;
+  reason: string;
+  backup_path: string;
+  content: string;
+}
+
+export interface PropertyChangeResult {
+  backup_path: string;
+  changed_keys: string[];
 }
 
 export interface WorldOperationResult {

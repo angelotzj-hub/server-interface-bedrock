@@ -1,3 +1,4 @@
+use crate::backup_archive::{create_archive, extract_verified_archive};
 use crate::database::{
     add_backup, add_world, delete_backup, delete_world, get_all_backups, get_all_worlds,
     get_server_config, update_backup_status, update_world,
@@ -7,9 +8,7 @@ use crate::server::{
     ServerProcessState, is_process_running_sysinfo, read_server_properties, start_server,
     stop_server,
 };
-use crate::utils::{
-    calculate_dir_size, copy_dir_all, extract_zip_safe, get_backups_dir, get_cache_dir,
-};
+use crate::utils::{calculate_dir_size, copy_dir_all, extract_zip_safe, get_cache_dir};
 use anyhow::{Context, Result, bail};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
@@ -318,10 +317,10 @@ async fn hot_backup_world(
 // -------------------------------------------------------------- backup helper
 
 fn unique_backup_path(dir: &Path, base: &str) -> PathBuf {
-    let mut candidate = dir.join(base);
+    let mut candidate = dir.join(format!("{base}.zip"));
     let mut n = 2;
     while candidate.exists() {
-        candidate = dir.join(format!("{} ({})", base, n));
+        candidate = dir.join(format!("{} ({}).zip", base, n));
         n += 1;
     }
     candidate
@@ -339,19 +338,25 @@ pub(crate) async fn backup_world_path(
         return Err(format!("La carpeta no existe: {}", source.display()));
     }
 
-    let backup_root = get_backups_dir().join("worlds");
+    let backup_root = crate::backups::backup_root_for(app_handle)?.join("worlds");
     std::fs::create_dir_all(&backup_root).map_err(|e| e.to_string())?;
 
     let timestamp = chrono::Utc::now().format("%Y%m%d_%H%M%S");
     let safe_name = sanitize_world_name(name).unwrap_or_else(|_| "mundo".to_string());
+    let id = Uuid::new_v4().to_string();
     let backup_path = unique_backup_path(&backup_root, &format!("{}_{}", safe_name, timestamp));
+    let staging_path = backup_root.join(format!(".staging_{id}"));
+    if staging_path.exists() {
+        return Err("Ya existe una carpeta temporal con ese identificador".to_string());
+    }
 
-    let backup = BackupInfo {
-        id: Uuid::new_v4().to_string(),
+    let mut backup = BackupInfo {
+        id: id.clone(),
         name: backup_path
             .file_name()
             .and_then(|n| n.to_str())
-            .unwrap_or("backup")
+            .unwrap_or("backup.zip")
+            .trim_end_matches(".zip")
             .to_string(),
         backup_type: "world".to_string(),
         source_path: source.to_string_lossy().to_string(),
@@ -364,10 +369,10 @@ pub(crate) async fn backup_world_path(
     add_backup(app_handle, &backup).map_err(|e| e.to_string())?;
 
     let result = if hot {
-        hot_backup_world(state, source, &backup_path).await
+        hot_backup_world(state, source, &staging_path).await
     } else {
         let source = source.to_path_buf();
-        let destination = backup_path.clone();
+        let destination = staging_path.clone();
         match tokio::task::spawn_blocking(move || copy_dir_all(&source, &destination)).await {
             Ok(result) => result,
             Err(e) => Err(anyhow::anyhow!("La tarea de copia se interrumpió: {}", e)),
@@ -376,33 +381,83 @@ pub(crate) async fn backup_world_path(
 
     match result {
         Ok(()) => {
-            // Validate the copy before reporting success.
-            if let Err(e) = validate_world_dir(&backup_path) {
+            if let Err(e) = validate_world_dir(&staging_path) {
                 let _ = update_backup_status(app_handle, &backup.id, "failed");
+                let _ = std::fs::remove_dir_all(&staging_path);
                 let _ = app_handle.emit(
                     "backup-failed",
                     format!("{}: copia incompleta ({})", backup.id, e),
                 );
                 return Err(format!("La copia de seguridad quedó incompleta: {}", e));
             }
-            let size = calculate_dir_size(&backup_path).unwrap_or(0);
+            let source = staging_path.clone();
+            let destination = backup_path.clone();
+            let verification =
+                tokio::task::spawn_blocking(move || create_archive(&source, &destination))
+                    .await
+                    .map_err(|error| format!("La tarea de compresión se interrumpió: {error}"))?;
+            let verification = match verification {
+                Ok(verification) => verification,
+                Err(error) => {
+                    let _ = update_backup_status(app_handle, &backup.id, "failed");
+                    let _ = std::fs::remove_dir_all(&staging_path);
+                    let _ = app_handle.emit("backup-failed", format!("{}: {}", backup.id, error));
+                    return Err(format!("No se pudo comprimir el backup: {error}"));
+                }
+            };
+            if let Err(error) = std::fs::remove_dir_all(&staging_path) {
+                let _ = update_backup_status(app_handle, &backup.id, "failed");
+                return Err(format!(
+                    "El ZIP se verificó, pero no se pudo retirar el temporal {}: {error}",
+                    staging_path.display()
+                ));
+            }
+            backup.size_bytes = verification.archive_size_bytes;
+            backup.status = "completed".to_string();
+            backup.metadata = serde_json::json!({
+                "world_id": backup.metadata.get("world_id"),
+                "world_name": backup.metadata.get("world_name"),
+                "hot": hot,
+                "archive_sha256": verification.archive_sha256,
+                "uncompressed_size_bytes": verification.uncompressed_size_bytes,
+                "file_count": verification.file_count,
+            });
             let _ = update_backup_status(app_handle, &backup.id, "completed");
             if let Ok(conn) = crate::database::get_db_connection(app_handle) {
                 let _ = conn.execute(
-                    "UPDATE backups SET size_bytes = ?1 WHERE id = ?2",
-                    rusqlite::params![size, backup.id],
+                    "UPDATE backups SET size_bytes = ?1, metadata = ?2 WHERE id = ?3",
+                    rusqlite::params![
+                        backup.size_bytes,
+                        serde_json::to_string(&backup.metadata).unwrap_or_default(),
+                        backup.id
+                    ],
                 );
             }
+            crate::activity::record_activity_after_action(
+                app_handle,
+                "backup_world",
+                &backup.backup_path,
+            );
+            crate::automation::dispatch_automation_webhook_event(
+                app_handle.clone(),
+                crate::automation::AutomationWebhookEvent::BackupCompleted {
+                    backup_name: backup.name.clone(),
+                },
+            );
             let _ = app_handle.emit("backup-completed", backup.id.clone());
-
-            let mut completed = backup;
-            completed.size_bytes = size;
-            completed.status = "completed".to_string();
-            Ok(completed)
+            Ok(backup)
         }
         Err(e) => {
             let _ = update_backup_status(app_handle, &backup.id, "failed");
+            let _ = std::fs::remove_dir_all(&staging_path);
             let _ = app_handle.emit("backup-failed", format!("{}: {}", backup.id, e));
+            crate::automation::dispatch_automation_webhook_event(
+                app_handle.clone(),
+                crate::automation::AutomationWebhookEvent::Alert {
+                    title: "Falló la creación del backup".to_string(),
+                    message: e.to_string(),
+                },
+            );
             Err(format!("No se pudo crear la copia de seguridad: {}", e))
         }
     }
@@ -497,8 +552,25 @@ pub async fn restore_world_backup(
     }
 
     let backup_path = PathBuf::from(&backup.backup_path);
-    validate_world_dir(&backup_path)
-        .map_err(|e| format!("La copia de seguridad no es válida: {}", e))?;
+    let extracted_path = if backup_path
+        .extension()
+        .is_some_and(|extension| extension == "zip")
+    {
+        let staging = crate::backups::backup_root_for(&app_handle)?
+            .join("restore-staging")
+            .join(Uuid::new_v4().to_string());
+        extract_verified_archive(&backup_path, &staging)?;
+        Some(staging)
+    } else {
+        None
+    };
+    let restore_source = extracted_path.as_deref().unwrap_or(&backup_path);
+    if let Err(error) = validate_world_dir(restore_source) {
+        if let Some(staging) = &extracted_path {
+            let _ = std::fs::remove_dir_all(staging);
+        }
+        return Err(format!("La copia de seguridad no es válida: {}", error));
+    }
 
     let server = server_dir(&app_handle)?;
     let world_name = backup
@@ -529,6 +601,9 @@ pub async fn restore_world_backup(
             waited += 1;
         }
         if server_is_running(state.inner()) {
+            if let Some(staging) = &extracted_path {
+                let _ = std::fs::remove_dir_all(staging);
+            }
             return Err("No se pudo detener el servidor para restaurar el mundo".to_string());
         }
     }
@@ -561,7 +636,7 @@ pub async fn restore_world_backup(
         if source.exists() {
             std::fs::remove_dir_all(&source)?;
         }
-        copy_dir_all(&backup_path, &source)?;
+        copy_dir_all(restore_source, &source)?;
         validate_world_dir(&source)?;
         Ok(())
     })();
@@ -569,10 +644,24 @@ pub async fn restore_world_backup(
     if let Err(e) = restore_result {
         // Try to put the pre-restore world back.
         if let Some(pre) = &pre_restore {
-            let _ = std::fs::remove_dir_all(&source);
-            let _ = copy_dir_all(pre, &source);
+            let rollback_stage = crate::backups::backup_root_for(&app_handle)?
+                .join("restore-staging")
+                .join(Uuid::new_v4().to_string());
+            if extract_verified_archive(pre, &rollback_stage).is_ok() {
+                let _ = std::fs::remove_dir_all(&source);
+                let _ = copy_dir_all(&rollback_stage, &source);
+                let _ = std::fs::remove_dir_all(&rollback_stage);
+            }
+        }
+        if let Some(staging) = &extracted_path {
+            let _ = std::fs::remove_dir_all(staging);
         }
         return Err(format!("No se pudo restaurar el mundo: {}", e));
+    }
+    if let Some(staging) = &extracted_path {
+        std::fs::remove_dir_all(staging).map_err(|error| {
+            format!("Se restauró el mundo, pero no se pudo retirar el temporal: {error}")
+        })?;
     }
 
     let _ = scan_worlds(app_handle.clone()).await;
@@ -861,7 +950,11 @@ pub async fn delete_world_backup(app_handle: AppHandle, backup_id: String) -> Re
         let backup_path = PathBuf::from(&backup.backup_path);
 
         if backup_path.exists() {
-            std::fs::remove_dir_all(&backup_path).map_err(|e| e.to_string())?;
+            if backup_path.is_file() {
+                std::fs::remove_file(&backup_path).map_err(|e| e.to_string())?;
+            } else {
+                std::fs::remove_dir_all(&backup_path).map_err(|e| e.to_string())?;
+            }
         }
 
         delete_backup(&app_handle, &backup_id).map_err(|e| e.to_string())?;

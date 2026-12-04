@@ -80,7 +80,25 @@ Fecha de revisión: 2026-12-04.
 
 ## Artefactos finales
 
-- EXE: `C:\Users\Usuario\Documents\TONANZI-DEV\src-tauri\target\release\server-bedrock-interface.exe` — 24,453,632 bytes.
-- MSI: ruta indicada arriba — 11,010,048 bytes.
-- NSIS: ruta indicada arriba — 5,927,560 bytes.
+- MSI: `C:\Users\Usuario\Documents\TONANZI-DEV\entrega\SERVER BEDROCK INTERFACE_1.0.0_x64_es-ES.msi` — 8,605,696 bytes.
+- NSIS: `C:\Users\Usuario\Documents\TONANZI-DEV\entrega\SERVER BEDROCK INTERFACE_1.0.0_x64-setup.exe` — 4,406,961 bytes.
+- El EXE Release se usó para la prueba, pero se eliminó de `src-tauri\target` mediante `cargo clean`.
 - Log: `C:\Users\Usuario\AppData\Roaming\com.serverbedrockinterface.app\logs\server-start.log`.
+
+## Cierre rápido — continuación del 2026-12-04
+
+### Verificado
+
+- Se completaron dos ciclos desde el EXE Release contra el servidor de producción. Bedrock PIDs 196108 y 198372; Playit PIDs 196404 y 198200. Cada ciclo mostró `Server started.`, respondió `list` con `There are 0/10 players online`, tuvo Playit conectado con 2 túneles y terminó desde UI con código 0. No quedaron Bedrock ni Playit huérfanos.
+- Las 16 páginas disponibles abrieron sin excepciones JavaScript ni rechazos no controlados; Addons mostró 156 packs y Mundos 1/1 mundos. No hay una pestaña “Internos/Externos” en la navegación, por lo que esos conteos no están verificados.
+- Se verificó backup comprimido y restauración exclusivamente sobre una copia aislada: 10 archivos y 384,081 bytes, ZIP de 380,698 bytes, SHA-256 `4d2dc0369fb72261ed11938db26a703848156554f6d13c875a2a895e8f6c8b45`; los 10 hashes restaurados coincidieron y el marcador temporal ya no estaba. El mundo productivo no fue restaurado.
+- Los dos instaladores se generaron, copiaron a `entrega` y las copias dieron el mismo SHA-256 que los bundles originales. La app instalada no se probó.
+- Se eliminaron la copia temporal, manifiestos y archivos/registros de backup que se crearon solo para la prueba aislada.
+- `cargo clean` terminó tras liberar dos helpers Rust Analyzer que retenían DLLs generados. Resultado: 25,136 archivos y 20.3 GiB eliminados; `src-tauri\target` ya no existe.
+
+### No probado / pendiente
+
+- Los instaladores MSI y NSIS no se instalaron. El MSI permanece como paquete generado; no se probó inicio/parada desde una instalación.
+- No existe la vista “Internos/Externos” en las páginas disponibles.
+- No hubo jugador conectado; la respuesta `0/10` de `list` no demuestra conectividad pública.
+- Estado final confirmado como cerrado: sin app, Bedrock ni Playit activos.

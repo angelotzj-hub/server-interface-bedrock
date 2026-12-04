@@ -1,12 +1,20 @@
 import { useAppStore } from '../store';
-import { Sun, Moon, Globe, Bell, User } from 'lucide-react';
+import { invoke } from '@tauri-apps/api/core';
+import { Sun, Moon, Globe, Bell, User, Command } from 'lucide-react';
 
 export function TopBar() {
-  const { config, updateConfig, activePage } = useAppStore();
+  const { config, updateConfig, activePage, addNotification } = useAppStore();
 
   const toggleTheme = () => {
     const newTheme = config?.theme === 'dark' ? 'light' : 'dark';
     updateConfig('theme', newTheme);
+    void invoke('set_config', { key: 'theme', value: newTheme }).catch((error) => {
+      addNotification({
+        type: 'error',
+        title: 'No se pudo guardar el tema',
+        message: String(error),
+      });
+    });
   };
 
   return (
@@ -21,6 +29,14 @@ export function TopBar() {
       </div>
       
       <div className="top-bar-right">
+        <button
+          className="btn btn-ghost btn-icon"
+          onClick={() => window.dispatchEvent(new Event('sbi-open-command-palette'))}
+          title="Paleta de comandos (Ctrl+K)"
+          aria-label="Abrir paleta de comandos"
+        >
+          <Command size={20} />
+        </button>
         <button className="btn btn-ghost btn-icon" onClick={toggleTheme} title="Cambiar tema">
           {config?.theme === 'dark' ? <Sun size={20} /> : <Moon size={20} />}
         </button>
@@ -51,6 +67,11 @@ function getPageTitle(page: string): string {
     playit: 'Playit',
     backups: 'Backups',
     settings: 'Configuración',
+    performance: 'Rendimiento',
+    automation: 'Tareas y webhook',
+    permissions: 'Permisos',
+    doctor: 'Doctor del servidor',
+    statistics: 'Estadísticas',
   };
   return titles[page] || 'Dashboard';
 }
@@ -65,6 +86,11 @@ function getPageSubtitle(page: string): string {
     playit: 'Túneles Playit.gg',
     backups: 'Copias de seguridad',
     settings: 'Ajustes de la aplicación',
+    performance: 'Uso del proceso y ajustes Bedrock',
+    automation: 'Avisos y tareas programadas',
+    permissions: 'Niveles en permissions.json',
+    doctor: 'Diagnóstico de configuración y conectividad',
+    statistics: 'Actividad, sesiones y backups',
   };
   return subtitles[page] || '';
 }
