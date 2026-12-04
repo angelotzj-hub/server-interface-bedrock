@@ -1,0 +1,156 @@
+    Checking server-bedrock-interface v1.0.0 (C:\Users\Usuario\Documents\TONANZI-DEV\src-tauri)
+error[E0425]: cannot find type `PlayerInfo` in this scope
+    --> src\server.rs:1050:17
+     |
+1050 | ) -> Result<Vec<PlayerInfo>, String> {
+     |                 ^^^^^^^^^^ not found in this scope
+     |
+help: consider importing this struct
+     |
+   1 + use crate::models::PlayerInfo;
+     |
+
+error[E0425]: cannot find type `PlayerInfo` in this scope
+    --> src\server.rs:1052:58
+     |
+1052 |     let mut connected: std::collections::HashMap<String, PlayerInfo> = std::collections::HashMap::new();
+     |                                                          ^^^^^^^^^^ not found in this scope
+     |
+help: consider importing this struct
+     |
+   1 + use crate::models::PlayerInfo;
+     |
+
+error[E0422]: cannot find struct, variant or union type `PlayerInfo` in this scope
+    --> src\server.rs:1065:48
+     |
+1065 |                 connected.insert(name.clone(), PlayerInfo {
+     |                                                ^^^^^^^^^^ not found in this scope
+     |
+help: consider importing this struct
+     |
+   1 + use crate::models::PlayerInfo;
+     |
+
+warning: unused import: `update_server_config`
+ --> src\config.rs:1:61
+  |
+1 | use crate::database::{get_db_connection, get_server_config, update_server_config};
+  |                                                             ^^^^^^^^^^^^^^^^^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused import: `Context`
+ --> src\config.rs:4:14
+  |
+4 | use anyhow::{Context, Result};
+  |              ^^^^^^^
+
+warning: unused import: `Manager`
+ --> src\config.rs:6:24
+  |
+6 | use tauri::{AppHandle, Manager};
+  |                        ^^^^^^^
+
+warning: unused import: `AddonInfo`
+ --> src\curseforge.rs:1:21
+  |
+1 | use crate::models::{AddonInfo, ImportResult};
+  |                     ^^^^^^^^^
+
+warning: unused import: `Context`
+ --> src\curseforge.rs:2:14
+  |
+2 | use anyhow::{Context, Result};
+  |              ^^^^^^^
+
+warning: unused import: `State`
+ --> src\curseforge.rs:6:33
+  |
+6 | use tauri::{AppHandle, Emitter, State};
+  |                                 ^^^^^
+
+warning: unused import: `uuid::Uuid`
+ --> src\curseforge.rs:7:5
+  |
+7 | use uuid::Uuid;
+  |     ^^^^^^^^^^
+
+warning: unused import: `std::collections::HashMap`
+ --> src\models.rs:2:5
+  |
+2 | use std::collections::HashMap;
+  |     ^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: unused import: `Context`
+ --> src\utils.rs:4:14
+  |
+4 | use anyhow::{Context, Result};
+  |              ^^^^^^^
+
+error[E0382]: borrow of moved value: `state`
+   --> src\server.rs:907:17
+    |
+904 |     state: State<'_, ServerProcessState>,
+    |     ----- move occurs because `state` has type `State<'_, ServerProcessState>`, which does not implement the `Copy` trait
+905 | ) -> Result<Vec<String>, String> {
+906 |     manage_allowlist(app_handle, state, "list", String::new()).await?;
+    |                                  ----- value moved here
+907 |     let lines = state.last_lines.lock().unwrap();
+    |                 ^^^^^ value borrowed here after move
+    |
+note: consider changing this parameter type in function `manage_allowlist` to borrow instead if owning the value isn't necessary
+   --> src\server.rs:837:12
+    |
+835 | async fn manage_allowlist(
+    |          ---------------- in this function
+836 |     app_handle: AppHandle,
+837 |     state: State<'_, ServerProcessState>,
+    |            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ this parameter takes ownership of the value
+    = note: borrow occurs due to deref coercion to `ServerProcessState`
+note: deref defined here
+   --> C:\Users\Usuario\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\tauri-2.13.0\src\state.rs:33:3
+    |
+ 33 |   type Target = T;
+    |   ^^^^^^^^^^^
+help: consider cloning the value if the performance cost is acceptable
+    |
+906 |     manage_allowlist(app_handle, state.clone(), "list", String::new()).await?;
+    |                                       ++++++++
+
+warning: unused variable: `app_handle`
+   --> src\addons.rs:893:5
+    |
+893 |     app_handle: AppHandle,
+    |     ^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_app_handle`
+    |
+    = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `app_handle`
+   --> src\curseforge.rs:243:5
+    |
+243 |     app_handle: AppHandle,
+    |     ^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_app_handle`
+
+warning: unused variable: `app_handle`
+   --> src\curseforge.rs:251:5
+    |
+251 |     app_handle: AppHandle,
+    |     ^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_app_handle`
+
+warning: unused variable: `app_handle`
+   --> src\curseforge.rs:276:5
+    |
+276 |     app_handle: AppHandle,
+    |     ^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_app_handle`
+
+warning: unused variable: `min_engine`
+    --> src\utils.rs:1250:33
+     |
+1250 | ...                   let min_engine = manifest
+     |                           ^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_min_engine`
+
+Some errors have detailed explanations: E0382, E0422, E0425.
+For more information about an error, try `rustc --explain E0382`.
+warning: `server-bedrock-interface` (lib) generated 14 warnings
+error: could not compile `server-bedrock-interface` (lib) due to 4 previous errors; 14 warnings emitted

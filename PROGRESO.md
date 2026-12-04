@@ -113,3 +113,6 @@ Alcance estricto: solo estos dos cambios.
 - `cargo test scan_real_server_read_only`: pasa y comprueba sobre el servidor real que los packs `vanilla` y `chemistry` quedan como internos.
 
 - Al cierre no se dejó ningún proceso de la app, Bedrock ni Playit en ejecución.
+
+## Updater
+- tauri-plugin-updater integrado; clave publica en tauri.conf.json; privada en C:\Users\Usuario\.tauri\server-bedrock.key (fuera del repo). Endpoint configurable (vacio por defecto). scripts/release.ps1 y RELEASING.md creados. cargo check y npm run build OK.
