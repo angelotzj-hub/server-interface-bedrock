@@ -48,17 +48,39 @@ Fecha de revisión: 2026-12-04.
 - Vite avisa que un import dinámico de `@tauri-apps/api/core` no separará un chunk. Tauri también avisa que el identificador de bundle termina en `.app` (recomendación para macOS).
 - Durante la automatización no se pudo habilitar Computer Use en la sesión desatendida; los botones de cambio/desinstalación se probaron en el WebView2 local y los diálogos `confirm` se aceptaron por CDP. No se afirma prueba manual de escritorio.
 
-## Rendimiento — implementado, no validado en servidor real
+## Rendimiento — implementado y validado en servidor real
 
 - La pestaña usa `sysinfo` para obtener CPU, memoria y PID del proceso correspondiente al ejecutable configurado; refresca métricas cada 1,5 s y jugadores cada 5 s.
 - La edición de `view-distance` (5–32), `tick-distance` (4–12) y `max-threads` (0–256) valida en frontend y backend. El guardado crea y registra un backup de `server.properties` antes de reemplazarlo, conserva comentarios/otras propiedades y muestra la ruta del backup. La UI avisa que hace falta reiniciar.
 - Verificado por código: `cargo check`, `cargo test --lib` (18/18), `cargo fmt --check` y `npm run build`.
-- No verificado en ejecución: visualización de CPU/RAM mientras Bedrock está activo, conteo/lista de jugadores desde una sesión real, creación de backup y guardado de propiedades. No se modificó el servidor productivo.
+- Verificado en producción: PID 116452/124884, CPU observada 0.0%, RAM aproximada 303–308 MB y 0 jugadores. Se guardó `view-distance=10`, `tick-distance=4`, `max-threads=8`; el backup mostrado por la app conservó 32/4/8 y las demás líneas coincidieron. Después del reinicio, la UI volvió a leer 10/4/8. No hubo jugador real.
 - El ping opcional a 8.8.8.8 y Playit no se implementó.
+
+## Fase final de pruebas — 2026-12-04
+
+### Evidencia observada
+
+- EXE Release con ruta de producción. Cinco ciclos de inicio/readiness/`list`/parada: PIDs 115676, 115200, 113316, 116424 y 114884; cada uno registró readiness, respuesta de 0/10 jugadores, código de salida 0 y ninguna instancia restante.
+- Dos reinicios de UI consecutivos finalizaron correctamente: PID 117304 se detuvo con código 0 y fue reemplazado por 119436; luego 119436 se detuvo con código 0 y fue reemplazado por 116452. Los nuevos procesos llegaron a `Server started.`.
+- Caída inesperada: `Stop-Process` aplicado únicamente al PID 123288. El log persistente registró `PROCESS_EXIT_CODE=-1`; el Dashboard mostró “Caído” y el código -1. El arranque de recuperación PID 124884 llegó a readiness.
+- Ajustes de rendimiento guardados con backup previo; la configuración actual quedó en 10/4/8. Se reinició y se comprobó que la UI volvió a cargar dichos valores.
+- Se observó una diferencia real entre el mensaje del servidor y el socket: con `transport=nethernet`, el log decía `Accepting clients on [::]:19132`, pero Windows solo mostraba UDP 7551 para Bedrock. El ensayo reversible con `transport=raknet` abrió UDP 19132 y respondió al ping, pero el propio Bedrock registró `TRANSPORT TYPE ERROR`: “NetherNet is the only supported transport type” y “Players will not be able to connect”. Se restauró `transport=nethernet` después de guardar y verificar backups; el transporte final es el soportado y UDP 19132 no está escuchando.
+- La prueba RakNet contestó `list` (0/10) y se detuvo con código 0, pero no se considera funcional para jugadores debido al error explícito del ejecutable. Con NetherNet restaurado, el servidor volvió a iniciar, llegó a `Server started.` y también contestó `list` (0/10). El Dashboard indica “No aplica (NETHERNET)”.
+- El manifiesto de hashes pre/post de esa prueba está en el estado de sesión local; la copia previa fue verificada contra los 8 archivos originales. Los archivos de mundo/LevelDB cambiaron durante arranque y parada; no se restauró el snapshot y el servidor volvió a arrancar.
+- Playit se inició desde la app: PID 125040, cuenta `verified`, agente vinculado y conectado, 2 túneles cargados. El proceso de Playit y la UI siguieron vivos más de 60 s. El agente indica que el servicio de fondo no está instalado y que los túneles permanecen en línea mientras la ventana siga abierta.
+- Estado final dejado abierto: EXE Release PID 113880, Bedrock PID 127848 y Playit PID 125040. UI: “En ejecución”, readiness confirmada y Playit conectado con 2 túneles; el Dashboard muestra “No aplica (NETHERNET)”. El proceso Bedrock usa UDP 7551, no UDP 19132.
+
+### Límites pendientes
+
+- La aplicación y los logs visibles de Playit no muestran la dirección pública (`No disponible`); no se inventa ni se ofrece una dirección para un amigo. No se conectó un jugador externo.
+- El requisito de dejar UDP 19132 escuchando no se puede satisfacer con un transporte válido en esta versión: RakNet abre el puerto pero el servidor advierte que ningún jugador podrá conectar. Se dejó NetherNet, el único transporte que el servidor declara soportado; la conectividad remota aún requiere una dirección de Playit y una prueba con jugador.
+- El botón de inicio está deshabilitado cuando Bedrock ya está ejecutándose. No se intentó arrancar una segunda instancia sobre el mismo mundo productivo; el rechazo visible de proceso externo está documentado en las verificaciones anteriores.
+- La instalación final del MSI devolvió 1603 / MSI 1925 por requerir elevación administrativa. No se solicitó ni se eludió UAC; no se abrió una app instalada desde MSI y no se instaló NSIS.
+- Sin jugador conectado, kick/op/deop y allowlist/blocklist continúan sin prueba real.
 
 ## Artefactos finales
 
 - EXE: `C:\Users\Usuario\Documents\TONANZI-DEV\src-tauri\target\release\server-bedrock-interface.exe` — 24,453,632 bytes.
-- MSI: ruta indicada arriba — 10,981,376 bytes.
-- NSIS: ruta indicada arriba — 5,897,026 bytes.
+- MSI: ruta indicada arriba — 11,010,048 bytes.
+- NSIS: ruta indicada arriba — 5,927,560 bytes.
 - Log: `C:\Users\Usuario\AppData\Roaming\com.serverbedrockinterface.app\logs\server-start.log`.

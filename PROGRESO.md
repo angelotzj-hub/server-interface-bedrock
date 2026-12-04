@@ -13,7 +13,7 @@ Servidor configurado: `C:\Users\Usuario\Downloads\bedrock-server-1.26.66.11231`
 - **Mundos, prueba aislada:** un `.mcworld` válido creado desde una copia real pasó inspección e importación; la UI mostró el mundo. Se pulsó la nueva acción “Cambiar mundo”, se aceptó su confirmación en WebView2 y la tabla cambió el mundo activo. La selección mediante el diálogo nativo de archivos no se verificó.
 - **Addons, prueba aislada:** se instaló mediante el comando de importación una copia del pack real Chemistry; Instalados lo mostró con su aviso de dependencia faltante. Se desinstaló desde el botón de UI y quedó fuera de la lista. La selección mediante el diálogo nativo no se verificó.
 - **Integridad del original en la prueba aislada:** los 8 hashes SHA-256 de `Bedrock level` coincidieron antes y después; se restauró la configuración de producción y se eliminaron la copia, los archivos de prueba y el addon de prueba de la papelera. Esto no revierte ni niega cambios observados en hashes durante pruebas productivas anteriores de arranque/parada.
-- **Playit y packs:** la prueba E2E anterior en una copia aislada conectó Playit (2 túneles), mostró 159 packs y detuvo Bedrock/Playit sin huérfanos. No se repitió Playit durante esta última prueba.
+- **Playit y packs:** la prueba E2E anterior en una copia aislada conectó Playit (2 túneles), mostró 159 packs y detuvo Bedrock/Playit sin huérfanos. Playit volvió a iniciarse desde la app en la fase final de producción; evidencia en la sección final.
 - **Parser de jugadores:** 2 pruebas unitarias con líneas **de ejemplo**, cubren conexión, XUID y desconexión; no equivalen a una conexión real.
 - `cargo check`, `cargo test --lib` (14/14), `cargo fmt -- --check` y `npm run build` pasan.
 
@@ -29,8 +29,8 @@ Servidor configurado: `C:\Users\Usuario\Downloads\bedrock-server-1.26.66.11231`
 ## Rutas finales
 
 - EXE: `src-tauri\target\release\server-bedrock-interface.exe` (24,453,632 bytes)
-- MSI: `src-tauri\target\release\bundle\msi\SERVER BEDROCK INTERFACE_1.0.0_x64_es-ES.msi` (10,981,376 bytes)
-- NSIS: `src-tauri\target\release\bundle\nsis\SERVER BEDROCK INTERFACE_1.0.0_x64-setup.exe` (5,897,026 bytes)
+- MSI: `src-tauri\target\release\bundle\msi\SERVER BEDROCK INTERFACE_1.0.0_x64_es-ES.msi` (11,010,048 bytes)
+- NSIS: `src-tauri\target\release\bundle\nsis\SERVER BEDROCK INTERFACE_1.0.0_x64-setup.exe` (5,927,560 bytes)
 - Log persistente: `%APPDATA%\com.serverbedrockinterface.app\logs\server-start.log`
 
 ## Registro de esta revisión
@@ -44,5 +44,27 @@ Servidor configurado: `C:\Users\Usuario\Downloads\bedrock-server-1.26.66.11231`
 - Implementada en el menú: CPU y RAM del proceso detectado con `sysinfo`, PID, y lista/conteo de jugadores actualizados en vivo.
 - Incluye editor para `view-distance`, `tick-distance` y `max-threads`; valida rangos en UI y backend, preserva comentarios y otras propiedades, crea y registra una copia de `server.properties` antes de guardar y avisa que se requiere reiniciar.
 - Validación de código: `cargo fmt --check`, `cargo check`, `cargo test --lib` (18/18) y `npm run build` pasan.
-- No se ha probado la lectura de métricas en vivo ni el guardado/restauración de ajustes contra el servidor real. No se editaron sus propiedades durante esta implementación.
+- Prueba en producción: con Bedrock activo, la pestaña mostró PID real, 0.0% CPU, aproximadamente 303–308 MB de RAM y 0/10 jugadores. Guardar `view-distance=10`, `tick-distance=4`, `max-threads=8` creó un backup previo cuyo contenido coincide con la configuración anterior salvo esos valores; la UI mostró el aviso de reinicio. Tras reiniciar, los campos mostraron 10/4/8.
 - El ping opcional a 8.8.8.8 y al túnel Playit no está implementado.
+
+## Pruebas finales de producción — 2026-12-04
+
+### Verificado
+
+- Cinco ciclos de estrés desde el EXE Release, con la ruta de producción: cada inicio llegó a `Server started.`, `list` respondió `There are 0/10 players online`, la parada terminó con código 0 y no quedó proceso huérfano. PIDs: 115676, 115200, 113316, 116424 y 114884.
+- Dos reinicios consecutivos desde la UI: 117304 → 119436 → 116452. Ambos procesos nuevos llegaron a readiness y cada parada previa terminó con código 0.
+- Caída externa controlada: se terminó el PID 123288; el log registró código -1 y el Dashboard mostró “Caído” y `Código de salida: -1`. El reinicio desde la UI creó el PID 124884 y volvió a `Server started.`.
+- Ajustes de Rendimiento guardados en producción: `view-distance=10`, `tick-distance=4`, `max-threads=8`. El backup previo fue `C:\Users\Usuario\AppData\Local\SERVER BEDROCK INTERFACE\Backups\config\server.properties.891cca4603e341aba964fb9f9b994758.bak`; se comprobó que conserva los valores anteriores 32/4/8 y el resto de líneas coincide.
+- Diagnóstico reversible del puerto: con `transport=nethernet`, Windows mostraba UDP 7551 y no 19132. El intento `transport=raknet` sí abrió UDP 19132, pero Bedrock registró `TRANSPORT TYPE ERROR` y advirtió explícitamente que NetherNet es el único transporte soportado y que los jugadores no podrían conectarse. Por eso se revirtió a `nethernet` (backup del intento: `C:\Users\Usuario\AppData\Local\SERVER BEDROCK INTERFACE\Backups\config\server.properties.raknet-attempt.20261204-011457.bak`; backup previo: `server.properties.transport-test.20261204-011014.bak`). La configuración final conserva `transport=nethernet`; UDP 19132 no queda escuchando.
+- La prueba diagnóstica RakNet respondió `list` (0/10) y paró con código 0, pero se descartó por el error explícito de transporte. Con la configuración soportada NetherNet, un nuevo `list` desde la consola de la UI respondió `There are 0/10 players online`.
+- Snapshot del mundo detenido antes de la prueba de transporte: `C:\Users\Usuario\.copilot\session-state\192bab2d-11b1-4289-8e1a-455ff15587fc\files\production-world-transport-test-pre-20261204` (8 archivos, 475,936 bytes; hashes de copia verificados). Se guardó también un manifiesto SHA-256 posterior. En las pruebas de arranque/parada, `level.dat` y LevelDB cambiaron; no se restauró el snapshot y el servidor volvió a iniciar correctamente.
+- Playit se inició desde la app. El PID 125040 quedó vinculado a una cuenta verificada, con túnel conectado y 2 túneles cargados. El Dashboard mostró “Playit conectado”. La app informa que el servicio de fondo no está instalado y que los túneles permanecen activos mientras esta ventana siga abierta.
+- Estado dejado abierto: EXE Release PID 113880; Bedrock PID 127848; Playit PID 125040. El Dashboard muestra “En ejecución”, readiness confirmada y Playit conectado con 2 túneles; al usar NetherNet, la verificación RakNet indica “No aplica”. Windows muestra UDP 7551 para Bedrock, no UDP 19132.
+
+### No verificado o bloqueado
+
+- Playit no proporcionó una dirección pública en la UI (`No disponible`) ni en las últimas líneas visibles del agente. No se inventa una dirección; un jugador externo real no se conectó.
+- No se puede cumplir a la vez el requisito de UDP 19132 y el transporte soportado por esta versión de Bedrock: el único transporte que abre 19132 (`raknet`) produce el error que prohíbe conexiones de jugadores; se dejó la configuración soportada `nethernet` activa, que usa UDP 7551. No se afirma que la conexión externa funcione.
+- La UI impide el segundo inicio cuando el estado ya está ejecutándose (botón deshabilitado); no se forzó una segunda instancia sobre el mismo mundo productivo. La protección y el rechazo visible ante un proceso externo se habían comprobado en las pruebas anteriores documentadas arriba.
+- El MSI final no se instaló: el intento silencioso devolvió 1603 / MSI 1925 porque requiere privilegios de administrador. No se elevó ni se eludió esa restricción; la prueba con app instalada y NSIS instalado queda pendiente.
+- No hubo jugador real para probar kick/op/deop ni allowlist/blocklist.
