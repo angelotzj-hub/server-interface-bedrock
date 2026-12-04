@@ -21,6 +21,8 @@ import type {
   MigratedAddon,
   InstalledAddon,
   TrashEntry,
+  ActivePacksInfo,
+  PackOrderResult,
   WorldOperationResult,
   McworldInspection,
 } from '../types';
@@ -64,8 +66,14 @@ interface AppState {
   setInstalledAddons: (addons: InstalledAddon[]) => void;
   listInstalledAddons: () => Promise<InstalledAddon[]>;
   setAddonActive: (uuid: string, addonType: string, active: boolean, worldName?: string) => Promise<boolean>;
+  setAddonInternal: (uuid: string, folderName: string, internal: boolean) => Promise<boolean>;
   listAddonTrash: () => Promise<TrashEntry[]>;
   restoreAddonTrash: (trashPath: string) => Promise<boolean>;
+
+  // Pack priority (active world)
+  activePacks: ActivePacksInfo | null;
+  getActivePacks: () => Promise<ActivePacksInfo>;
+  moveActivePack: (kind: 'behavior' | 'resource', uuid: string, delta: number) => Promise<PackOrderResult>;
   
   // CurseForge
   curseforgeCategories: CurseForgeCategory[];
@@ -357,12 +365,40 @@ export const useAppStore = create<AppState>()(
       scanAddonsDirectory: async () => {
         return await invokeAction<AddonInfo[]>('scan_addons_directory');
       },
+      activePacks: null as ActivePacksInfo | null,
       installedAddons: [] as InstalledAddon[],
       setInstalledAddons: (installedAddons: InstalledAddon[]) => set({ installedAddons }),
       listInstalledAddons: async () => {
         const list = await invokeAction<InstalledAddon[]>('list_installed_addons');
         set({ installedAddons: list });
         return list;
+      },
+      getActivePacks: async () => {
+        const info = await invokeAction<ActivePacksInfo>('get_active_packs_cmd');
+        set({ activePacks: info });
+        return info;
+      },
+      moveActivePack: async (kind: 'behavior' | 'resource', uuid: string, delta: number) => {
+        const result = await invokeAction<PackOrderResult>('move_active_pack_cmd', {
+          kind,
+          uuid,
+          delta,
+        });
+        set({
+          activePacks: {
+            world: result.world,
+            behavior: result.behavior,
+            resource: result.resource,
+          },
+        });
+        return result;
+      },
+      setAddonInternal: async (uuid: string, folderName: string, internal: boolean) => {
+        return await invokeAction<boolean>('set_addon_classification_cmd', {
+          uuid,
+          folderName,
+          internal,
+        });
       },
       setAddonActive: async (uuid: string, addonType: string, active: boolean, worldName?: string) => {
         return await invokeAction<boolean>('set_addon_active_cmd', {

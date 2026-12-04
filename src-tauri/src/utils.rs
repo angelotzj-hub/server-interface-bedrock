@@ -1,5 +1,6 @@
 use crate::models::{
-    AddonInfo, AddonManifest, ImportResult, InstalledAddon, MigratedAddon, TrashEntry,
+    ActivePack, ActivePacksInfo, AddonInfo, AddonManifest, ImportResult, InstalledAddon,
+    MigratedAddon, PackOrderResult, TrashEntry,
 };
 use anyhow::{Context, Result};
 use std::fs;
@@ -755,6 +756,13 @@ pub fn install_addon_archive(file_path: &Path, server_dir: &Path) -> Result<Vec<
             warnings.sort();
             warnings.dedup();
 
+            if let Some(folder_name) = Path::new(&final_folder)
+                .file_name()
+                .and_then(|name| name.to_str())
+            {
+                record_app_installed_origin(&manifest.header.uuid, folder_name);
+            }
+
             let addon = AddonInfo {
                 id: Uuid::new_v4().to_string(),
                 name: manifest.header.name.clone(),
@@ -811,6 +819,211 @@ fn version_vec_gt(a: &[u32], b: &[u32]) -> bool {
     false
 }
 
+// ---------------------------------------------------- pack classification
+
+const INTERNAL_FOLDER_PREFIXES: [&str; 7] = [
+    "vanilla",
+    "chemistry",
+    "experimental",
+    "editor",
+    "education",
+    "debug",
+    "server_",
+];
+
+fn classification_store_path() -> PathBuf {
+    get_local_app_data().join("addon_classification.json")
+}
+
+fn origin_store_path() -> PathBuf {
+    get_local_app_data().join("addon_origins.json")
+}
+
+fn read_flat_store(path: &Path) -> std::collections::HashMap<String, String> {
+    fs::read_to_string(path)
+        .ok()
+        .and_then(|content| serde_json::from_str(&content).ok())
+        .unwrap_or_default()
+}
+
+fn write_flat_store(
+    path: &Path,
+    map: &std::collections::HashMap<String, String>,
+) -> Result<()> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let temp = path.with_extension("json.tmp");
+    fs::write(&temp, serde_json::to_string_pretty(map)?)?;
+    fs::rename(&temp, path)?;
+    Ok(())
+}
+
+pub(crate) fn addon_keys(uuid: &str, folder_name: &str) -> Vec<String> {
+    let mut keys = Vec::new();
+    let uuid = uuid.trim().to_lowercase();
+    if !uuid.is_empty() {
+        keys.push(format!("uuid:{}", uuid));
+    }
+    let folder = folder_name.trim().to_lowercase();
+    if !folder.is_empty() {
+        keys.push(format!("folder:{}", folder));
+    }
+    keys
+}
+
+/// Saved manual moves: `"internal"` / `"external"` per UUID or folder name.
+pub(crate) fn load_classification_overrides() -> std::collections::HashMap<String, String> {
+    read_flat_store(&classification_store_path())
+}
+
+pub fn set_addon_classification_override(
+    uuid: &str,
+    folder_name: &str,
+    internal: bool,
+) -> Result<()> {
+    let mut store = load_classification_overrides();
+    let value = if internal { "internal" } else { "external" };
+    for key in addon_keys(uuid, folder_name) {
+        store.insert(key, value.to_string());
+    }
+    write_flat_store(&classification_store_path(), &store)
+}
+
+fn load_app_installed_origins() -> std::collections::HashSet<String> {
+    read_flat_store(&origin_store_path()).into_keys().collect()
+}
+
+/// Remember that a pack was installed from this app, so it stays in "Externos".
+pub(crate) fn record_app_installed_origin(uuid: &str, folder_name: &str) {
+    let mut store = read_flat_store(&origin_store_path());
+    for key in addon_keys(uuid, folder_name) {
+        store.insert(key, "app".to_string());
+    }
+    let _ = write_flat_store(&origin_store_path(), &store);
+}
+
+pub(crate) fn folder_looks_official(folder_name: &str) -> bool {
+    let lower = folder_name.trim().to_lowercase();
+    INTERNAL_FOLDER_PREFIXES
+        .iter()
+        .any(|prefix| lower.starts_with(prefix))
+}
+
+pub(crate) fn authors_include_mojang(manifest: &AddonManifest) -> bool {
+    manifest
+        .metadata
+        .as_ref()
+        .map(|metadata| {
+            metadata
+                .authors
+                .iter()
+                .any(|author| author.to_lowercase().contains("mojang"))
+        })
+        .unwrap_or(false)
+}
+
+fn classification_is_internal(
+    uuid: &str,
+    folder_name: &str,
+    manifest: Option<&AddonManifest>,
+    official_uuids: &std::collections::HashSet<String>,
+    overrides: &std::collections::HashMap<String, String>,
+    app_origins: &std::collections::HashSet<String>,
+) -> bool {
+    let keys = addon_keys(uuid, folder_name);
+    for key in &keys {
+        if let Some(value) = overrides.get(key) {
+            return value == "internal";
+        }
+    }
+    // Anything installed from the app is external unless manually moved.
+    if keys.iter().any(|key| app_origins.contains(key)) {
+        return false;
+    }
+    if folder_looks_official(folder_name) {
+        return true;
+    }
+    if manifest.map(authors_include_mojang).unwrap_or(false) {
+        return true;
+    }
+    !uuid.is_empty() && official_uuids.contains(&uuid.trim().to_lowercase())
+}
+
+/// UUIDs shipped with a clean Bedrock Dedicated Server. Kept as a fallback for
+/// servers that rename the official folders but still keep the same packs.
+const KNOWN_OFFICIAL_UUIDS: [&str; 22] = [
+    "fe9f8597-5454-481a-8730-8d070a8e2e58", // vanilla behavior
+    "0575c61f-a5da-4b7f-9961-ffda2908861e", // vanilla resource
+    "9ae3d2cc-7811-404c-b578-cb27689c8ac5", // vanilla_base resource
+    "6baf8b62-8948-4c99-bb1e-a0cb35dc4579", // chemistry behavior
+    "0fba4063-dba1-4281-9b89-ff9390653530", // chemistry resource
+    "3222066e-79d0-4573-9e15-93472d32cbd5", // editor behavior
+    "c49eddae-4897-45f4-a08c-e5e859740624", // editor resource
+    "37ca4282-69e9-4402-b40b-0b07de579f02", // server_library
+    "f53f490f-9d47-45ca-86de-0946b6d1c366", // server_ui_library
+    "bd153b33-db00-4da4-8a6f-293371711e97", // server_editor_library
+    "05112080-727b-4ed4-98d4-b099fc75f2be", // experimental_creator_cameras
+    "32dd7cc5-e6fb-46f3-ace9-15aa250989a6", // experimental_poi
+    "0ffb286d-6ee3-4243-a640-b46898344a8e", // experimental_vanilla_shapes
+    "0127bd67-dc5b-45c2-8d5b-1d65876d5679", // experimental_villager_trade
+    "463a758b-b207-41d2-88ed-50b4bc034e03", // experimental_y_2026_drop_4
+    "91b9e624-dda6-43f3-a567-8025c53860b5", // chemistry_1.20.50 behavior
+    "5017d347-e962-47c0-9ace-d377321afd23", // chemistry_1.20.60 behavior
+    "86b72e11-be78-4802-95cf-1dd70a46ee1f", // chemistry_1.21.0 behavior
+    "34a4d6dd-3b78-48c8-88cd-ff6dfe36458c", // chemistry_1.21.10/20 behavior
+    "006c322a-5634-4591-8803-ef704ee5593a", // chemistry_1.21.30 behavior
+    "86b1dfd4-049f-465a-a62a-6bc196550499", // chemistry_1.26.40 behavior
+    "d34cfa4b-2ad1-453d-a0db-668b429a3ea0", // chemistry_1.26.40 resource
+];
+
+/// Build the official base-server UUID list from real server files instead of
+/// hardcoding a single server version.
+pub(crate) fn official_pack_uuids(server_dir: &Path) -> std::collections::HashSet<String> {
+    use std::collections::HashSet;
+
+    let mut uuids: HashSet<String> = KNOWN_OFFICIAL_UUIDS
+        .iter()
+        .map(|uuid| uuid.to_string())
+        .collect();
+
+    // Newer servers ship this manifest list. Use it when present.
+    if let Ok(content) = fs::read_to_string(server_dir.join("valid_known_packs.json")) {
+        if let Ok(values) = serde_json::from_str::<Vec<serde_json::Value>>(&content) {
+            for value in values {
+                if let Some(uuid) = value.get("uuid").and_then(|v| v.as_str()) {
+                    if !uuid.trim().is_empty() {
+                        uuids.insert(uuid.trim().to_lowercase());
+                    }
+                }
+            }
+        }
+    }
+
+    // Also learn the UUIDs of the official packs that are actually on disk.
+    for root_name in ["behavior_packs", "resource_packs"] {
+        let root = server_dir.join(root_name);
+        let Ok(entries) = fs::read_dir(&root) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let folder_name = entry.file_name().to_string_lossy().to_string();
+            if !folder_looks_official(&folder_name) || !entry.path().is_dir() {
+                continue;
+            }
+            for manifest_path in find_manifest_files(&entry.path()).unwrap_or_default() {
+                if let Ok(manifest) = parse_manifest(&manifest_path) {
+                    if !manifest.header.uuid.trim().is_empty() {
+                        uuids.insert(manifest.header.uuid.trim().to_lowercase());
+                    }
+                }
+            }
+        }
+    }
+
+    uuids
+}
+
 /// Scan all pack folders (including development_*) and cross-check with the
 /// activation JSONs of every world.
 pub fn scan_installed_addons(server_dir: &Path) -> Vec<InstalledAddon> {
@@ -857,6 +1070,9 @@ pub fn scan_installed_addons(server_dir: &Path) -> Vec<InstalledAddon> {
     let mut addons: Vec<InstalledAddon> = Vec::new();
     let mut uuid_count: HashMap<String, usize> = HashMap::new();
     let server_version = detect_server_version(server_dir);
+    let overrides = load_classification_overrides();
+    let app_origins = load_app_installed_origins();
+    let official_uuids = official_pack_uuids(server_dir);
 
     for (folder, expected_type) in scans {
         let root = server_dir.join(folder);
@@ -880,6 +1096,14 @@ pub fn scan_installed_addons(server_dir: &Path) -> Vec<InstalledAddon> {
                     let addon_type = get_addon_type_from_modules(&manifest.modules);
                     let version = version_vec_to_string(&manifest.header.version);
                     let uuid = manifest.header.uuid.clone();
+                    let internal = classification_is_internal(
+                        &uuid,
+                        &folder_name,
+                        Some(&manifest),
+                        &official_uuids,
+                        &overrides,
+                        &app_origins,
+                    );
                     let mut warnings = Vec::new();
 
                     *uuid_count.entry(uuid.clone()).or_insert(0) += 1;
@@ -937,9 +1161,19 @@ pub fn scan_installed_addons(server_dir: &Path) -> Vec<InstalledAddon> {
                             .map(|v| version_vec_to_string(v)),
                         has_scripts: manifest_has_scripts(&manifest),
                         warnings,
+                        internal,
                     });
                 }
-                None => addons.push(InstalledAddon {
+                None => {
+                    let internal = classification_is_internal(
+                        "",
+                        &folder_name,
+                        None,
+                        &official_uuids,
+                        &overrides,
+                        &app_origins,
+                    );
+                    addons.push(InstalledAddon {
                     uuid: String::new(),
                     name: folder_name.clone(),
                     version: String::new(),
@@ -957,7 +1191,9 @@ pub fn scan_installed_addons(server_dir: &Path) -> Vec<InstalledAddon> {
                     min_engine_version: None,
                     has_scripts: false,
                     warnings: Vec::new(),
-                }),
+                    internal,
+                });
+                }
             }
         }
     }
@@ -1009,6 +1245,14 @@ pub fn scan_installed_addons(server_dir: &Path) -> Vec<InstalledAddon> {
                 min_engine_version: None,
                 has_scripts: false,
                 warnings: Vec::new(),
+                internal: classification_is_internal(
+                    uuid,
+                    "",
+                    None,
+                    &official_uuids,
+                    &overrides,
+                    &app_origins,
+                ),
             });
         }
     }
@@ -1076,6 +1320,148 @@ pub fn set_installed_addon_active(
 pub fn trash_addons_dir() -> PathBuf {
     get_local_app_data().join("trash").join("addons")
 }
+
+// ------------------------------------------------------- pack priority
+
+fn resolve_world_dir(
+    server_dir: &Path,
+    world_name: Option<&str>,
+) -> Result<(String, PathBuf)> {
+    let level = world_name
+        .map(str::to_string)
+        .or_else(|| current_world_name(server_dir))
+        .ok_or_else(|| anyhow::anyhow!("No hay mundo activo (level-name) en server.properties"))?;
+    let world_dir = server_dir.join("worlds").join(&level);
+    if !world_dir.exists() {
+        anyhow::bail!("El mundo '{}' no existe en worlds/", level);
+    }
+    Ok((level, world_dir))
+}
+
+fn active_pack_file(kind: &str) -> Result<&'static str> {
+    match kind {
+        "behavior" | "behavior_pack" => Ok("world_behavior_packs.json"),
+        "resource" | "resource_pack" => Ok("world_resource_packs.json"),
+        other => anyhow::bail!("Tipo de pack invalido: {}", other),
+    }
+}
+
+fn build_active_packs(
+    world_dir: &Path,
+    kind: &str,
+    addons: &[InstalledAddon],
+) -> Result<Vec<ActivePack>> {
+    let file = active_pack_file(kind)?;
+    let path = world_dir.join(file);
+    if !path.exists() {
+        return Ok(Vec::new());
+    }
+    let content = fs::read_to_string(&path)?;
+    let values: Vec<serde_json::Value> = serde_json::from_str(&content)
+        .with_context(|| format!("{} no contiene una lista JSON valida", file))?;
+
+    let mut result = Vec::new();
+    for (position, value) in values.iter().enumerate() {
+        let uuid = value
+            .get("pack_id")
+            .and_then(|v| v.as_str())
+            .unwrap_or_default()
+            .to_string();
+        let version = value
+            .get("version")
+            .cloned()
+            .unwrap_or(serde_json::Value::Null);
+        let found = addons
+            .iter()
+            .find(|a| !uuid.is_empty() && a.uuid.eq_ignore_ascii_case(&uuid));
+        result.push(ActivePack {
+            uuid,
+            name: found
+                .map(|a| a.name.clone())
+                .unwrap_or_else(|| "(pack sin carpeta)".to_string()),
+            version,
+            folder_name: found.map(|a| a.folder_name.clone()).unwrap_or_default(),
+            internal: found.map(|a| a.internal).unwrap_or(false),
+            position,
+        });
+    }
+    Ok(result)
+}
+
+/// Active packs of the active world, in the exact JSON order (index 0 is the
+/// highest priority in Bedrock).
+pub fn get_active_packs(
+    server_dir: &Path,
+    world_name: Option<&str>,
+) -> Result<ActivePacksInfo> {
+    let (world, world_dir) = resolve_world_dir(server_dir, world_name)?;
+    let addons = scan_installed_addons(server_dir);
+    Ok(ActivePacksInfo {
+        world,
+        behavior: build_active_packs(&world_dir, "behavior", &addons)?,
+        resource: build_active_packs(&world_dir, "resource", &addons)?,
+    })
+}
+
+/// Move one active pack up (-1) or down (+1), backing up the JSON first.
+/// The entries themselves are only reordered, so UUID/version are preserved.
+pub fn move_active_pack(
+    server_dir: &Path,
+    kind: &str,
+    uuid: &str,
+    delta: i32,
+) -> Result<PackOrderResult> {
+    let (world, world_dir) = resolve_world_dir(server_dir, None)?;
+    let file = active_pack_file(kind)?;
+    let path = world_dir.join(file);
+    if !path.exists() {
+        anyhow::bail!("El mundo '{}' no tiene {}", world, file);
+    }
+
+    let content = fs::read_to_string(&path)?;
+    let mut values: Vec<serde_json::Value> = serde_json::from_str(&content)
+        .with_context(|| format!("{} no contiene una lista JSON valida", file))?;
+
+    let index = values
+        .iter()
+        .position(|value| {
+            value
+                .get("pack_id")
+                .and_then(|v| v.as_str())
+                .map(|id| id.eq_ignore_ascii_case(uuid))
+                .unwrap_or(false)
+        })
+        .ok_or_else(|| anyhow::anyhow!("El pack no esta activo en el mundo actual"))?;
+
+    let target = index as i64 + delta as i64;
+    if target < 0 || target >= values.len() as i64 {
+        anyhow::bail!("El pack ya esta en el extremo de la lista");
+    }
+    values.swap(index, target as usize);
+
+    let backup_dir = get_backups_dir().join("addons").join(format!(
+        "pack_order_{}_{}",
+        chrono::Utc::now().format("%Y%m%d_%H%M%S_%3f"),
+        kind
+    ));
+    fs::create_dir_all(&backup_dir)?;
+    let backup_file = backup_dir.join(file);
+    fs::copy(&path, &backup_file)?;
+
+    let temp = path.with_extension("json.tmp");
+    fs::write(&temp, serde_json::to_string_pretty(&values)?)?;
+    fs::rename(&temp, &path)?;
+
+    let addons = scan_installed_addons(server_dir);
+    Ok(PackOrderResult {
+        world,
+        behavior: build_active_packs(&world_dir, "behavior", &addons)?,
+        resource: build_active_packs(&world_dir, "resource", &addons)?,
+        backup_path: backup_file.to_string_lossy().to_string(),
+        restart_required: true,
+    })
+}
+
 
 /// Move a pack folder to the app trash so uninstalling is undoable.
 pub fn move_addon_to_trash(folder: &Path, uuid: &str) -> Result<PathBuf> {
@@ -1578,6 +1964,69 @@ mod addon_tests {
         }
         let _ = fs::remove_dir_all(&root);
     }
+
+    #[test]
+    fn pack_order_is_written_with_backup_and_versions() {
+        let root = tmp("pack_order");
+        let server = root.join("server");
+        let world = server.join("worlds").join("OrderWorld");
+        fs::create_dir_all(&world).unwrap();
+        fs::write(world.join("level.dat"), b"fake").unwrap();
+        fs::write(
+            server.join("server.properties"),
+            "level-name=OrderWorld\nserver-port=19132\n",
+        )
+        .unwrap();
+
+        let bp_a = Uuid::new_v4().to_string();
+        let bp_b = Uuid::new_v4().to_string();
+        for (uuid, folder) in [(&bp_a, "Pack A"), (&bp_b, "Pack B")] {
+            let dir = server.join("behavior_packs").join(folder);
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(
+                dir.join("manifest.json"),
+                manifest(uuid, "1.2.3", "data", "pack.name"),
+            )
+            .unwrap();
+        }
+
+        fs::write(
+            world.join("world_behavior_packs.json"),
+            format!(
+                r#"[{{"pack_id":"{}","version":[1,2,3]}},{{"pack_id":"{}","version":[4,5,6]}}]"#,
+                bp_a, bp_b
+            ),
+        )
+        .unwrap();
+
+        let before = get_active_packs(&server, None).unwrap();
+        assert_eq!(before.world, "OrderWorld");
+        assert_eq!(before.behavior[0].uuid, bp_a);
+        assert_eq!(before.behavior[1].uuid, bp_b);
+
+        let moved = move_active_pack(&server, "behavior", &bp_b, -1).unwrap();
+        assert!(moved.restart_required);
+        assert!(Path::new(&moved.backup_path).exists());
+        assert_eq!(moved.behavior[0].uuid, bp_b);
+        assert_eq!(moved.behavior[1].uuid, bp_a);
+
+        let written: Vec<serde_json::Value> = serde_json::from_str(
+            &fs::read_to_string(world.join("world_behavior_packs.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(written[0]["pack_id"], serde_json::json!(bp_b));
+        assert_eq!(written[0]["version"], serde_json::json!([4, 5, 6]));
+        assert_eq!(written[1]["pack_id"], serde_json::json!(bp_a));
+        assert_eq!(written[1]["version"], serde_json::json!([1, 2, 3]));
+
+        // Already at the top: must not corrupt or reorder anything.
+        assert!(move_active_pack(&server, "behavior", &bp_b, -1).is_err());
+
+        if let Some(backup_dir) = Path::new(&moved.backup_path).parent() {
+            let _ = fs::remove_dir_all(backup_dir);
+        }
+        let _ = fs::remove_dir_all(&root);
+    }
 }
 
 #[cfg(test)]
@@ -1610,6 +2059,23 @@ mod real_server_tests {
             .map(|a| format!("{} {}", a.name, a.version))
             .collect();
         eprintln!("ejemplos: {:?}", named);
+
+        let internal = addons.iter().filter(|a| a.internal).count();
+        let external = addons.len() - internal;
+        eprintln!("clasificacion real: internos {}, externos {}", internal, external);
+        assert!(
+            addons
+                .iter()
+                .any(|a| a.folder_name == "vanilla" && a.internal),
+            "el pack vanilla real debe quedar en Internos"
+        );
+        assert!(
+            addons
+                .iter()
+                .any(|a| a.folder_name.starts_with("chemistry") && a.internal),
+            "los packs chemistry reales deben quedar en Internos"
+        );
+
         assert!(ok > 10, "deberia detectar los packs reales del servidor");
     }
 }

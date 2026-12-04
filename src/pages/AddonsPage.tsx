@@ -2,10 +2,11 @@ import { useEffect, useMemo, useState } from 'react';
 import { convertFileSrc } from '@tauri-apps/api/core';
 import { getCurrentWebview } from '@tauri-apps/api/webview';
 import { useAppStore } from '../store';
-import type { AddonInfo, InstalledAddon, TrashEntry } from '../types';
+import type { AddonInfo, ActivePacksInfo, InstalledAddon, TrashEntry } from '../types';
 import {
   Trash2, Package, Upload, Search, RefreshCw, RotateCcw,
   AlertTriangle, CheckCircle, XCircle, Box, FileJson,
+  ArrowUp, ArrowDown, Layers, ArrowLeftRight,
 } from 'lucide-react';
 import { getAddonTypeLabel, getAddonTypeColor } from '../utils/helpers';
 
@@ -25,11 +26,13 @@ export function AddonsPage() {
   const {
     installedAddons, listInstalledAddons, importAddonFiles, analyzeAddon,
     uninstallAddon, setAddonActive, selectAddonFiles, listAddonTrash,
-    restoreAddonTrash,
+    restoreAddonTrash, setAddonInternal, getActivePacks, moveActivePack,
   } = useAppStore();
 
   const [searchQuery, setSearchQuery] = useState('');
   const [typeFilter, setTypeFilter] = useState<'all' | 'behavior_pack' | 'resource_pack' | 'both'>('all');
+  const [tab, setTab] = useState<'externos' | 'internos'>('externos');
+  const [activePacks, setActivePacksState] = useState<ActivePacksInfo | null>(null);
   const [dragging, setDragging] = useState(false);
   const [busy, setBusy] = useState(false);
   const [candidates, setCandidates] = useState<Candidate[] | null>(null);
@@ -40,6 +43,11 @@ export function AddonsPage() {
   const refresh = async () => {
     try {
       await listInstalledAddons();
+      try {
+        setActivePacksState(await getActivePacks());
+      } catch {
+        setActivePacksState(null);
+      }
     } catch (e) {
       setReport({ title: 'No se pudo leer la carpeta del servidor', messages: [String(e)], level: 'error' });
     }
@@ -159,8 +167,15 @@ export function AddonsPage() {
       || addon.addon_type === typeFilter
       || (typeFilter === 'behavior_pack' && addon.addon_type === 'both')
       || (typeFilter === 'resource_pack' && addon.addon_type === 'both');
-    return matchesSearch && matchesType;
-  }), [installedAddons, searchQuery, typeFilter]);
+    const matchesTab = tab === 'internos' ? addon.internal : !addon.internal;
+    return matchesSearch && matchesType && matchesTab;
+  }), [installedAddons, searchQuery, typeFilter, tab]);
+
+  const internalCount = useMemo(
+    () => installedAddons.filter((addon) => addon.internal).length,
+    [installedAddons],
+  );
+  const externalCount = installedAddons.length - internalCount;
 
   const openTrash = async () => {
     setBusy(true);
@@ -208,6 +223,51 @@ export function AddonsPage() {
       });
     } catch (e) {
       setReport({ title: 'No se pudo cambiar el estado', messages: [String(e)], level: 'error' });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleMoveTab = async (addon: InstalledAddon) => {
+    const targetInternal = !addon.internal;
+    setBusy(true);
+    try {
+      await setAddonInternal(addon.uuid, addon.folder_name, targetInternal);
+      await refresh();
+      setTab(targetInternal ? 'internos' : 'externos');
+      setReport({
+        title: targetInternal ? 'Movido a Internos' : 'Movido a Externos',
+        messages: [
+          `"${addon.name || addon.folder_name}" ahora aparece en la pestaña ${targetInternal ? 'Internos' : 'Externos'}. La decisión queda guardada.`,
+        ],
+        level: 'success',
+      });
+    } catch (e) {
+      setReport({ title: 'No se pudo mover el pack', messages: [String(e)], level: 'error' });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handlePriority = async (kind: 'behavior' | 'resource', uuid: string, delta: number) => {
+    setBusy(true);
+    try {
+      const result = await moveActivePack(kind, uuid, delta);
+      setActivePacksState({
+        world: result.world,
+        behavior: result.behavior,
+        resource: result.resource,
+      });
+      setReport({
+        title: 'Orden de prioridad guardado',
+        messages: [
+          `Se reescribio el orden en el mundo "${result.world}" y se guardo una copia del JSON en:\n${result.backup_path}`,
+          'Reinicia el servidor para aplicar el nuevo orden.',
+        ],
+        level: 'warning',
+      });
+    } catch (e) {
+      setReport({ title: 'No se pudo cambiar la prioridad', messages: [String(e)], level: 'error' });
     } finally {
       setBusy(false);
     }
@@ -268,6 +328,25 @@ export function AddonsPage() {
         </div>
       </div>
 
+      <div style={{ display: 'flex', gap: '8px', marginBottom: '16px', flexWrap: 'wrap' }}>
+        <button
+          className={tab === 'externos' ? 'btn btn-primary' : 'btn btn-secondary'}
+          disabled={busy}
+          onClick={() => setTab('externos')}
+        >
+          <Layers size={16} />
+          <span>Externos ({externalCount})</span>
+        </button>
+        <button
+          className={tab === 'internos' ? 'btn btn-primary' : 'btn btn-secondary'}
+          disabled={busy}
+          onClick={() => setTab('internos')}
+        >
+          <Box size={16} />
+          <span>Internos ({internalCount})</span>
+        </button>
+      </div>
+
       <div
         className={`drop-zone ${dragging ? 'active' : ''}`}
         style={{ marginBottom: '24px', padding: '28px' }}
@@ -317,7 +396,9 @@ export function AddonsPage() {
       {filtered.length === 0 ? (
         <div className="empty-state">
           <Package className="empty-state-icon" size={48} />
-          <h3 className="empty-state-title">No hay addons instalados</h3>
+          <h3 className="empty-state-title">
+            {tab === 'internos' ? 'No hay packs internos' : 'No hay addons externos'}
+          </h3>
           <p className="empty-state-text">
             Arrastra un .mcaddon/.mcpack/.zip o usa “Instalar addons”. También se muestran los packs que ya estaban en la carpeta del servidor.
           </p>
@@ -338,7 +419,8 @@ export function AddonsPage() {
             <tbody>
               {filtered.map((addon) => {
                 const key = addon.folder_path || addon.uuid || addon.folder_name;
-                const hasProblems = addon.broken || addon.duplicate_uuid || addon.warnings.length > 0;
+                const hasProblems = !addon.internal
+                  && (addon.broken || addon.duplicate_uuid || addon.warnings.length > 0);
                 return (
                   <tr key={key}>
                     <td>
@@ -368,17 +450,17 @@ export function AddonsPage() {
                           <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>
                             {addon.folder_name}
                           </div>
-                          {addon.broken && (
+                          {!addon.internal && addon.broken && (
                             <div style={{ fontSize: '0.75rem', color: 'var(--danger, #ef4444)' }}>
                               {addon.problem || 'Pack dañado'}
                             </div>
                           )}
-                          {addon.duplicate_uuid && (
+                          {!addon.internal && addon.duplicate_uuid && (
                             <div style={{ fontSize: '0.75rem', color: 'var(--warning, #f59e0b)' }}>
                               UUID duplicado en otra carpeta
                             </div>
                           )}
-                          {addon.warnings.map((w, i) => (
+                          {!addon.internal && addon.warnings.map((w, i) => (
                             <div key={i} style={{ fontSize: '0.75rem', color: 'var(--warning, #f59e0b)' }}>⚠ {w}</div>
                           ))}
                         </div>
@@ -415,13 +497,24 @@ export function AddonsPage() {
                           {addon.active_in_current ? 'Desactivar' : 'Activar'}
                         </button>
                         <button
-                          className="btn btn-danger btn-sm"
+                          className="btn btn-secondary btn-sm"
                           disabled={busy}
-                          onClick={() => handleUninstall(addon)}
-                          title="Mover a la papelera (se puede restaurar)"
+                          onClick={() => handleMoveTab(addon)}
+                          title="Guardar este pack en la otra pestana"
                         >
-                          <Trash2 size={14} />
+                          <ArrowLeftRight size={14} />
+                          <span>{addon.internal ? 'A externos' : 'A internos'}</span>
                         </button>
+                        {!addon.internal && (
+                          <button
+                            className="btn btn-danger btn-sm"
+                            disabled={busy}
+                            onClick={() => handleUninstall(addon)}
+                            title="Mover a la papelera (se puede restaurar)"
+                          >
+                            <Trash2 size={14} />
+                          </button>
+                        )}
                       </div>
                     </td>
                   </tr>
@@ -429,6 +522,85 @@ export function AddonsPage() {
               })}
             </tbody>
           </table>
+        </div>
+      )}
+
+      {activePacks && (activePacks.behavior.length > 0 || activePacks.resource.length > 0) && (
+        <div style={{ marginTop: '24px' }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '12px', flexWrap: 'wrap', marginBottom: '12px' }}>
+            <div>
+              <h3 style={{ fontSize: '1.1rem', fontWeight: 700, marginBottom: '4px' }}>
+                Prioridad de packs del mundo activo
+              </h3>
+              <p style={{ color: 'var(--text-secondary)', fontSize: '0.9rem', maxWidth: '760px' }}>
+                Mundo: <strong>{activePacks.world}</strong>. Arriba = mayor prioridad. Bedrock carga los packs
+                de abajo hacia arriba, asi que el primero de la lista se aplica al final y gana cuando dos
+                packs modifican lo mismo.
+              </p>
+            </div>
+            <span className="badge badge-warning">Requiere reiniciar el servidor</span>
+          </div>
+
+          <div style={{ display: 'flex', gap: '16px', flexWrap: 'wrap' }}>
+            {(['behavior', 'resource'] as const).map((kind) => {
+              const packs = activePacks[kind];
+              const title = kind === 'behavior' ? 'Behavior Packs' : 'Resource Packs';
+              return (
+                <div key={kind} className="card" style={{ flex: 1, minWidth: '340px' }}>
+                  <div className="card-header" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                    <h3 className="card-title" style={{ margin: 0 }}>{title}</h3>
+                    <span className="badge badge-info">{packs.length}</span>
+                  </div>
+                  <div className="card-content" style={{ padding: '8px 16px' }}>
+                    {packs.length === 0 ? (
+                      <p style={{ color: 'var(--text-secondary)', fontSize: '0.9rem', padding: '8px 0' }}>
+                        No hay packs activos de este tipo en el mundo.
+                      </p>
+                    ) : packs.map((pack) => (
+                      <div
+                        key={`${pack.uuid}-${pack.position}`}
+                        style={{
+                          display: 'flex', alignItems: 'center', gap: '8px',
+                          padding: '8px 0', borderBottom: '1px solid var(--border)',
+                        }}
+                      >
+                        <span className="badge badge-stopped" style={{ minWidth: '26px', justifyContent: 'center' }}>
+                          {pack.position + 1}
+                        </span>
+                        <div style={{ flex: 1, minWidth: 0 }}>
+                          <div style={{ fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                            {pack.name}
+                          </div>
+                          <div style={{ fontSize: '0.72rem', color: 'var(--text-muted)', wordBreak: 'break-all' }}>
+                            {pack.uuid}
+                          </div>
+                        </div>
+                        <span className={`badge ${pack.internal ? 'badge-info' : 'badge-warning'}`}>
+                          {pack.internal ? 'Interno' : 'Externo'}
+                        </span>
+                        <button
+                          className="btn btn-secondary btn-sm"
+                          disabled={busy || pack.position === 0}
+                          onClick={() => handlePriority(kind, pack.uuid, -1)}
+                          title="Subir prioridad"
+                        >
+                          <ArrowUp size={14} />
+                        </button>
+                        <button
+                          className="btn btn-secondary btn-sm"
+                          disabled={busy || pack.position === packs.length - 1}
+                          onClick={() => handlePriority(kind, pack.uuid, 1)}
+                          title="Bajar prioridad"
+                        >
+                          <ArrowDown size={14} />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
         </div>
       )}
 

@@ -1,9 +1,12 @@
 use crate::database::{add_addon, delete_addon, get_all_addons, update_addon};
-use crate::models::{AddonInfo, ImportResult, InstalledAddon, MigratedAddon, TrashEntry};
+use crate::models::{
+    ActivePacksInfo, AddonInfo, ImportResult, InstalledAddon, MigratedAddon, PackOrderResult,
+    TrashEntry,
+};
 use crate::utils::{
-    backup_addon_state, current_world_name, install_addon_archive, list_addon_trash,
-    move_addon_to_trash, restore_addon_from_trash, scan_installed_addons,
-    set_installed_addon_active,
+    backup_addon_state, current_world_name, get_active_packs, install_addon_archive,
+    list_addon_trash, move_active_pack, move_addon_to_trash, restore_addon_from_trash,
+    scan_installed_addons, set_addon_classification_override, set_installed_addon_active,
 };
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -225,6 +228,7 @@ pub async fn uninstall_addon(
                 min_engine_version: addon.min_engine_version.clone(),
                 has_scripts: false,
                 warnings: Vec::new(),
+                internal: false,
             });
         }
     }
@@ -318,6 +322,7 @@ async fn set_addon_active_internal(
             min_engine_version: addon.min_engine_version.clone(),
             has_scripts: false,
             warnings: Vec::new(),
+            internal: false,
         })
     } else {
         scan_installed_addons(&dir)
@@ -352,6 +357,36 @@ pub async fn list_installed_addons(app_handle: AppHandle) -> Result<Vec<Installe
         .asset_protocol_scope()
         .allow_directory(&dir, true);
     Ok(scan_installed_addons(&dir))
+}
+
+#[tauri::command]
+pub async fn set_addon_classification_cmd(
+    _app_handle: AppHandle,
+    uuid: String,
+    folder_name: String,
+    internal: bool,
+) -> Result<bool, String> {
+    set_addon_classification_override(&uuid, &folder_name, internal).map_err(|e| e.to_string())?;
+    Ok(true)
+}
+
+#[tauri::command]
+pub async fn get_active_packs_cmd(app_handle: AppHandle) -> Result<ActivePacksInfo, String> {
+    let dir = server_dir(&app_handle)?;
+    get_active_packs(&dir, None).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn move_active_pack_cmd(
+    app_handle: AppHandle,
+    kind: String,
+    uuid: String,
+    delta: i32,
+) -> Result<PackOrderResult, String> {
+    let dir = server_dir(&app_handle)?;
+    let result = move_active_pack(&dir, &kind, &uuid, delta).map_err(|e| e.to_string())?;
+    let _ = app_handle.emit("pack-order-changed", result.world.clone());
+    Ok(result)
 }
 
 #[tauri::command]

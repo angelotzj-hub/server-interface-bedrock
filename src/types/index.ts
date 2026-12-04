@@ -58,6 +58,8 @@ export interface InstalledAddon {
   min_engine_version?: string;
   has_scripts: boolean;
   warnings: string[];
+  /** Official/base pack or manually moved to the "Internos" tab. */
+  internal: boolean;
 }
 
 export interface TrashEntry {
@@ -66,6 +68,29 @@ export interface TrashEntry {
   uuid: string;
   original_path: string;
   deleted_at: string;
+}
+
+export interface ActivePack {
+  uuid: string;
+  name: string;
+  version: unknown;
+  folder_name: string;
+  internal: boolean;
+  position: number;
+}
+
+export interface ActivePacksInfo {
+  world: string;
+  behavior: ActivePack[];
+  resource: ActivePack[];
+}
+
+export interface PackOrderResult {
+  world: string;
+  behavior: ActivePack[];
+  resource: ActivePack[];
+  backup_path: string;
+  restart_required: boolean;
 }
 
 export interface AddonManifest {

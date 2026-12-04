@@ -49,6 +49,30 @@ pub struct AddonManifest {
     pub modules: Vec<ManifestModule>,
     #[serde(default)]
     pub dependencies: Vec<ManifestDependency>,
+    #[serde(default)]
+    pub metadata: Option<ManifestMetadata>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct ManifestMetadata {
+    #[serde(default, deserialize_with = "deserialize_flexible_string_list")]
+    pub authors: Vec<String>,
+}
+
+fn deserialize_flexible_string_list<'de, D>(deserializer: D) -> Result<Vec<String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    use serde::Deserialize;
+    let value = Option::<serde_json::Value>::deserialize(deserializer)?;
+    match value {
+        Some(serde_json::Value::Array(items)) => Ok(items
+            .iter()
+            .filter_map(|v| v.as_str().map(|s| s.to_string()))
+            .collect()),
+        Some(serde_json::Value::String(text)) => Ok(vec![text]),
+        _ => Ok(Vec::new()),
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -152,6 +176,8 @@ pub struct InstalledAddon {
     pub min_engine_version: Option<String>,
     pub has_scripts: bool,
     pub warnings: Vec<String>,
+    /// Official/base pack or manually moved to the "Internos" tab.
+    pub internal: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -236,6 +262,33 @@ pub struct McworldInspection {
     pub level_dat: bool,
     pub file_count: usize,
     pub error: Option<String>,
+}
+
+/// One pack active in the current world, in world_*_packs.json order.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ActivePack {
+    pub uuid: String,
+    pub name: String,
+    pub version: serde_json::Value,
+    pub folder_name: String,
+    pub internal: bool,
+    pub position: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ActivePacksInfo {
+    pub world: String,
+    pub behavior: Vec<ActivePack>,
+    pub resource: Vec<ActivePack>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PackOrderResult {
+    pub world: String,
+    pub behavior: Vec<ActivePack>,
+    pub resource: Vec<ActivePack>,
+    pub backup_path: String,
+    pub restart_required: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

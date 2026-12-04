@@ -86,4 +86,30 @@ Servidor configurado: `C:\Users\Usuario\Downloads\bedrock-server-1.26.66.11231`
 - MSI/NSIS generados, pero no instalados; no se probó la app instalada.
 - La vista “Internos/Externos” no existe en la navegación disponible.
 - No hubo jugador conectado; ninguna respuesta de `list` con 0 jugadores prueba conectividad externa.
+
+## Addons Internos/Externos y prioridad de packs - 2026-12-04
+
+Alcance estricto: solo estos dos cambios.
+
+### 1. Pestanas Externos/Internos en Instalados
+
+- **Verificada y funcional (backend):** `scan_installed_addons` clasifica como interno si el UUID esta en la lista oficial del servidor base, si la carpeta empieza por `vanilla`, `chemistry`, `experimental`, `editor`, `education`, `debug` o `server_`, o si el manifiesto declara autores con "Mojang". El resto queda como externo. Prueba real de solo lectura: 161 packs detectados, 141 internos y 20 externos; `vanilla` y `chemistry` quedaron en Internos.
+- **Verificada y funcional (persistencia):** el boton manual guarda la decision en `%LOCALAPPDATA%\SERVER BEDROCK INTERFACE\addon_classification.json` por UUID y por nombre de carpeta. Las instalaciones hechas por la app se registran en `addon_origins.json` y quedan como externas salvo que el usuario las mueva manualmente.
+- **Compilada pero no probada (UI):** pestanas `Externos` (por defecto) e `Internos` con contador, boton `A internos`/`A externos`, sin boton de desinstalar ni avisos para los internos. `npm run build` pasa; no se hicieron clics reales en esta sesion.
+- **Limitacion real:** las instalaciones hechas por la app antes de este cambio no tienen registro de origen; se clasifican con las reglas normales. Las nuevas instalaciones si quedan registradas.
+
+### 2. Prioridad de resource/behavior packs del mundo activo
+
+- **Verificada y funcional (backend):** prueba unitaria `pack_order_is_written_with_backup_and_versions` crea un mundo temporal con dos packs, mueve uno hacia arriba, comprueba el orden devuelto, que se creo el backup y que `world_behavior_packs.json` conserva `pack_id` y `version` de cada entrada. Tambien comprueba que mover el primero otra vez devuelve error sin corromper nada.
+- **Verificada y funcional (backend):** antes de escribir se copia el JSON real a `%LOCALAPPDATA%\SERVER BEDROCK INTERFACE\Backups\addons\pack_order_<fecha>_<tipo>\`. La escritura usa archivo temporal y reemplazo; solo se reordena el arreglo, no se reconstruyen los objetos.
+- **Compilada pero no probada (UI):** seccion con listas separadas de Behavior Packs y Resource Packs del mundo activo, botones subir/bajar, numero de posicion y aviso de reinicio. La nota explica que arriba hay mayor prioridad porque Bedrock carga de abajo hacia arriba. `npm run build` pasa; no se pulsaron los botones en la app.
+- **No probado en produccion:** el reordenamiento se probo sobre un mundo temporal, no sobre `Bedrock level` en ejecucion. No se reinicio el servidor para comprobar el efecto en el juego.
+
+### Validacion de codigo de este alcance
+
+- `cargo check`: pasa.
+- `npm run build`: pasa.
+- `cargo test pack_order_is_written_with_backup_and_versions`: pasa (1/1).
+- `cargo test scan_real_server_read_only`: pasa y comprueba sobre el servidor real que los packs `vanilla` y `chemistry` quedan como internos.
+
 - Al cierre no se dejó ningún proceso de la app, Bedrock ni Playit en ejecución.
