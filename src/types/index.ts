@@ -112,6 +112,15 @@ export interface ServerStatus {
   max_players: number;
   current_world?: string;
   version?: string;
+  server_state: string;
+  exit_code?: number;
+  server_started: boolean;
+  process_alive: boolean;
+  port_responding: boolean;
+  port?: number;
+  transport?: string;
+  error_hint?: string;
+  last_lines: string[];
 }
 
 export interface PlayitStatus {
@@ -120,6 +129,16 @@ export interface PlayitStatus {
   is_authenticated: boolean;
   tunnel_info?: TunnelInfo;
   uptime?: string;
+  tunnel_state: string;
+  claim_link?: string;
+  last_lines: string[];
+  executable_detected: boolean;
+  process_started: boolean;
+  agent_linked: boolean;
+  tunnel_connected: boolean;
+  agent_id?: string;
+  tunnel_count: number;
+  public_address?: string;
 }
 
 export interface TunnelInfo {

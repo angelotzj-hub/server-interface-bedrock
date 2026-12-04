@@ -8,7 +8,7 @@ import { formatBytes } from '../utils/helpers';
 
 export function Dashboard() {
   const { 
-    serverStatus, playitStatus, addons, worlds, config,
+    serverStatus, playitStatus, addons, worlds,
     startServer, stopServer, restartServer,
     setActivePage
   } = useAppStore();
@@ -20,18 +20,20 @@ export function Dashboard() {
   const stats = [
     {
       label: 'Estado del Servidor',
-      value: serverStatus.is_running ? 'Ejecutándose' : 'Detenido',
+      value: serverStatus.server_state || 'Detenido',
       icon: Server,
-      color: 'green' as const,
-      trend: serverStatus.is_running ? { value: `PID: ${serverStatus.pid || 'N/A'}`, positive: true } : undefined,
+      color: serverStatus.server_state === 'En ejecución' ? 'green' as const : 'orange' as const,
+      trend: serverStatus.is_running && serverStatus.pid
+        ? { value: `PID: ${serverStatus.pid}`, positive: true }
+        : undefined,
     },
     {
       label: 'Estado de Playit',
-      value: playitStatus.is_running ? 'Conectado' : 'Desconectado',
+      value: playitStatus.tunnel_state || 'No detectado',
       icon: Wifi,
-      color: 'cyan' as const,
-      trend: playitStatus.is_running && playitStatus.tunnel_info 
-        ? { value: `Túnel: ${playitStatus.tunnel_info.address}`, positive: true } 
+      color: playitStatus.tunnel_connected ? 'green' as const : 'cyan' as const,
+      trend: playitStatus.public_address
+        ? { value: playitStatus.public_address, positive: playitStatus.tunnel_connected }
         : undefined,
     },
     {
@@ -152,17 +154,47 @@ export function Dashboard() {
               </div>
             </div>
             
-            {config?.show_demo_data && serverStatus.is_running && (
-              <div style={{ marginTop: '24px', padding: '16px', background: 'rgba(139, 92, 246, 0.1)', borderRadius: '8px', border: '1px solid rgba(139, 92, 246, 0.2)' }}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '8px' }}>
-                  <Info size={16} style={{ color: 'var(--color-accent-purple)' }} />
-                  <span style={{ fontWeight: 500, color: 'var(--color-accent-purple-light)' }}>Modo DEMO</span>
-                </div>
-                <p style={{ fontSize: '0.875rem', color: 'var(--text-secondary)' }}>
-                  Los datos mostrados son simulados para desarrollo. Conecta tu servidor real en Configuración.
-                </p>
+            {/* Verificación real del arranque: 3 chequeos */}
+            <div style={{ marginTop: '24px', padding: '16px', background: 'var(--glass-bg)', borderRadius: '8px', border: '1px solid var(--glass-border)' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '12px' }}>
+                <Info size={16} style={{ color: 'var(--color-accent-cyan)' }} />
+                <span style={{ fontWeight: 500 }}>Verificación de arranque</span>
               </div>
-            )}
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', fontSize: '0.875rem' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                  <span>1. Proceso vivo</span>
+                  <span className={`badge ${serverStatus.process_alive ? 'badge-running' : 'badge-stopped'}`}>
+                    {serverStatus.process_alive ? 'Sí' : 'No'}
+                  </span>
+                </div>
+                <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                  <span>2. "Server started."</span>
+                  <span className={`badge ${serverStatus.server_started ? 'badge-running' : 'badge-stopped'}`}>
+                    {serverStatus.server_started ? 'Sí' : 'No'}
+                  </span>
+                </div>
+                <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                  <span>3. Ping RakNet (UDP {serverStatus.port ?? '—'})</span>
+                  {serverStatus.transport && serverStatus.transport !== 'raknet' ? (
+                    <span className="badge badge-info">No aplica ({serverStatus.transport})</span>
+                  ) : (
+                    <span className={`badge ${serverStatus.port_responding ? 'badge-running' : 'badge-warning'}`}>
+                      {serverStatus.port_responding ? 'Responde' : serverStatus.is_running ? 'Sin respuesta' : 'No comprobado'}
+                    </span>
+                  )}
+                </div>
+              </div>
+              {serverStatus.error_hint && (
+                <p style={{ marginTop: '12px', fontSize: '0.875rem', color: 'var(--status-stopped)' }}>
+                  {serverStatus.error_hint}
+                </p>
+              )}
+              {serverStatus.server_state === 'Caído' && serverStatus.last_lines.length > 0 && (
+                <pre style={{ marginTop: '12px', maxHeight: '180px', overflow: 'auto', fontSize: '0.7rem', background: 'var(--color-primary)', padding: '8px', borderRadius: '6px', whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>
+                  {serverStatus.last_lines.slice(-30).join('\n')}
+                </pre>
+              )}
+            </div>
           </div>
         </div>
 

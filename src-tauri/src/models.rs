@@ -150,6 +150,11 @@ pub struct ServerStatus {
     pub server_started: bool,
     pub process_alive: bool,
     pub port_responding: bool,
+    pub port: Option<u16>,
+    /// "raknet" or "nethernet". RakNet ping only applies to raknet.
+    pub transport: Option<String>,
+    /// Plain-language explanation when the server is down.
+    pub error_hint: Option<String>,
     pub last_lines: Vec<String>,
 }
 
@@ -170,6 +175,9 @@ impl Default for ServerStatus {
             server_started: false,
             process_alive: false,
             port_responding: false,
+            port: None,
+            transport: None,
+            error_hint: None,
             last_lines: Vec::new(),
         }
     }
@@ -185,6 +193,18 @@ pub struct PlayitStatus {
     pub tunnel_state: String,
     pub claim_link: Option<String>,
     pub last_lines: Vec<String>,
+    /// 1) The configured executable exists.
+    pub executable_detected: bool,
+    /// 2) The process is alive.
+    pub process_started: bool,
+    /// 3) The agent reported connected / verified.
+    pub agent_linked: bool,
+    /// 4) At least one tunnel is reported as loaded/connected.
+    pub tunnel_connected: bool,
+    pub agent_id: Option<String>,
+    pub tunnel_count: u32,
+    /// Public address parsed from playit logs, when available.
+    pub public_address: Option<String>,
 }
 
 impl Default for PlayitStatus {
@@ -198,6 +218,13 @@ impl Default for PlayitStatus {
             tunnel_state: "No detectado".to_string(),
             claim_link: None,
             last_lines: Vec::new(),
+            executable_detected: false,
+            process_started: false,
+            agent_linked: false,
+            tunnel_connected: false,
+            agent_id: None,
+            tunnel_count: 0,
+            public_address: None,
         }
     }
 }

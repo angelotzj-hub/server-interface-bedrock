@@ -1,56 +1,96 @@
-import { useState } from 'react';
+import { useState, useEffect } from 'react';
 import { useAppStore } from '../store';
-import { 
-  Wifi, Server, Key, Unlock, 
-  Play, Square, ExternalLink, Copy,
-  AlertCircle, CheckCircle, Info, Settings, Save, RefreshCw
+import {
+  Wifi, Server, Play, Square, ExternalLink, Copy,
+  AlertCircle, CheckCircle, RefreshCw, Save, Link2, ScrollText
 } from 'lucide-react';
 
+function Check({ ok, label }: { ok: boolean; label: string }) {
+  return (
+    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '6px 0' }}>
+      <span style={{ fontSize: '0.875rem' }}>{label}</span>
+      <span className={`badge ${ok ? 'badge-running' : 'badge-stopped'}`}>{ok ? 'Sí' : 'No'}</span>
+    </div>
+  );
+}
+
 export function PlayitPage() {
-  const { playitStatus, startPlayit, stopPlayit, detectPlayit, getTunnelInfo, updatePlayitConfig } = useAppStore();
+  const {
+    config, playitStatus, startPlayit, stopPlayit, detectPlayit,
+    updatePlayitConfig,
+  } = useAppStore();
   const [playitPath, setPlayitPath] = useState('');
   const [detecting, setDetecting] = useState(false);
-  const [tunnelInfo, setTunnelInfo] = useState<any>(null);
-  const [showAuthInfo, setShowAuthInfo] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [showLog, setShowLog] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!playitPath) {
+      setPlayitPath(config?.server.playit_path || '');
+    }
+  }, [config?.server.playit_path, playitPath]);
 
   const handleDetectPlayit = async () => {
-    const config = useAppStore.getState().config;
-    if (!config?.server.server_path) {
-      alert('Primero configura la ruta del servidor en Configuración');
+    const serverPath = config?.server.server_path;
+    if (!serverPath) {
+      setError('Primero configura la ruta del servidor en Configuración');
       return;
     }
-    
+
     setDetecting(true);
+    setError(null);
     try {
-      const result = await detectPlayit(config.server.server_path);
+      const result = await detectPlayit(serverPath);
       if (result.found) {
         setPlayitPath(result.path);
         await updatePlayitConfig(result.path);
+      } else {
+        setError('No se encontró ningún ejecutable de Playit en la carpeta del servidor.');
       }
-      alert(result.found 
-        ? `Playit encontrado en: ${result.path}\nAutenticado: ${result.is_authenticated ? 'Sí' : 'No'}`
-        : 'No se encontró Playit en la carpeta del servidor.\nRuta esperada: tools/playit/playit.exe'
-      );
-    } catch (error) {
-      console.error('Detection failed:', error);
-      alert('Error al detectar Playit');
+    } catch (e) {
+      setError(`Error al detectar Playit: ${e}`);
     } finally {
       setDetecting(false);
     }
   };
 
-  const handleGetTunnelInfo = async () => {
+  const handleSavePath = async () => {
+    setSaving(true);
+    setError(null);
     try {
-      const info = await getTunnelInfo();
-      setTunnelInfo(info);
-    } catch (error) {
-      console.error('Failed to get tunnel info:', error);
+      await updatePlayitConfig(playitPath);
+    } catch (e) {
+      setError(`No se pudo guardar la ruta: ${e}`);
+    } finally {
+      setSaving(false);
     }
   };
 
-  const copyToClipboard = (text: string) => {
-    navigator.clipboard.writeText(text);
-    alert('Copiado al portapapeles');
+  const handleStart = async () => {
+    setError(null);
+    try {
+      await startPlayit();
+    } catch (e) {
+      setError(String(e));
+    }
+  };
+
+  const handleStop = async () => {
+    setError(null);
+    try {
+      await stopPlayit();
+    } catch (e) {
+      setError(String(e));
+    }
+  };
+
+  const copyToClipboard = async (text: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch {
+      setError('No se pudo copiar al portapapeles');
+    }
   };
 
   return (
@@ -58,79 +98,125 @@ export function PlayitPage() {
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '24px', flexWrap: 'wrap', gap: '16px' }}>
         <div>
           <h2 style={{ fontSize: '1.5rem', fontWeight: '700', marginBottom: '4px' }}>Integración Playit.gg</h2>
-          <p style={{ color: 'var(--text-secondary)' }}>Gestiona el túnel de Playit para acceso externo al servidor</p>
+          <p style={{ color: 'var(--text-secondary)' }}>Túnel para acceso externo al servidor</p>
         </div>
-        
-        <div style={{ display: 'flex', gap: '12px' }}>
-          <button className="btn btn-secondary" onClick={handleDetectPlayit} disabled={detecting}>
-            <RefreshCw size={18} className={detecting ? 'animate-spin' : ''} />
-            <span>Detectar Playit</span>
-          </button>
-          <button className="btn btn-primary" onClick={handleGetTunnelInfo}>
-            <Wifi size={18} />
-            <span>Info de Túnel</span>
-          </button>
-        </div>
+        <button className="btn btn-secondary" onClick={handleDetectPlayit} disabled={detecting}>
+          <RefreshCw size={18} className={detecting ? 'animate-spin' : ''} />
+          <span>Detectar Playit</span>
+        </button>
       </div>
+
+      {error && (
+        <div style={{ marginBottom: '16px', padding: '12px 16px', borderRadius: '8px', background: 'rgba(239, 68, 68, 0.1)', border: '1px solid rgba(239, 68, 68, 0.3)', display: 'flex', gap: '8px' }}>
+          <AlertCircle size={18} style={{ color: 'var(--status-stopped)', flexShrink: 0 }} />
+          <span style={{ fontSize: '0.875rem' }}>{error}</span>
+        </div>
+      )}
 
       {/* Status Cards */}
       <div className="stats-grid">
         <div className="stat-card">
-          <div className="stat-icon cyan">
-            <Wifi size={24} />
-          </div>
+          <div className="stat-icon cyan"><Wifi size={24} /></div>
           <div className="stat-content">
             <div className="stat-value">
-              <span className={`badge ${playitStatus.is_running ? 'badge-running' : 'badge-stopped'}`} style={{ fontSize: '0.75rem' }}>
-                {playitStatus.is_running ? 'Conectado' : 'Desconectado'}
+              <span className={`badge ${playitStatus.tunnel_connected ? 'badge-running' : playitStatus.process_started ? 'badge-warning' : 'badge-stopped'}`} style={{ fontSize: '0.75rem' }}>
+                {playitStatus.tunnel_state}
               </span>
             </div>
-            <div className="stat-label">Estado de Playit</div>
-            {playitStatus.is_running && playitStatus.uptime && (
-              <div className="stat-change positive">Uptime: {playitStatus.uptime}</div>
+            <div className="stat-label">Estado del túnel</div>
+            {playitStatus.uptime && <div className="stat-change positive">Uptime: {playitStatus.uptime}</div>}
+          </div>
+        </div>
+
+        <div className="stat-card">
+          <div className="stat-icon green"><Server size={24} /></div>
+          <div className="stat-content">
+            <div className="stat-value" style={{ fontSize: '1rem', wordBreak: 'break-all' }}>
+              {playitStatus.public_address || 'No disponible'}
+            </div>
+            <div className="stat-label">Dirección pública</div>
+          </div>
+        </div>
+
+        <div className="stat-card">
+          <div className="stat-icon purple"><Link2 size={24} /></div>
+          <div className="stat-content">
+            <div className="stat-value">{playitStatus.tunnel_count}</div>
+            <div className="stat-label">Túneles cargados</div>
+            {playitStatus.agent_id && (
+              <div className="stat-change" style={{ fontFamily: 'monospace', fontSize: '0.65rem' }}>{playitStatus.agent_id}</div>
             )}
           </div>
         </div>
 
         <div className="stat-card">
-          <div className="stat-icon purple">
-            <Unlock size={24} />
-          </div>
-          <div className="stat-content">
-            <div className="stat-value">
-              <span className={`badge ${playitStatus.is_authenticated ? 'badge-running' : 'badge-warning'}`} style={{ fontSize: '0.75rem' }}>
-                {playitStatus.is_authenticated ? 'Autenticado' : 'No autenticado'}
-              </span>
-            </div>
-            <div className="stat-label">Autenticación</div>
-          </div>
-        </div>
-
-        <div className="stat-card">
-          <div className="stat-icon green">
-            <Server size={24} />
-          </div>
-          <div className="stat-content">
-            <div className="stat-value">
-              {tunnelInfo?.address || playitStatus.tunnel_info?.address || 'N/A'}
-            </div>
-            <div className="stat-label">Dirección del Túnel</div>
-            {tunnelInfo?.port && (
-              <div className="stat-change">Puerto: {tunnelInfo.port} • Protocolo: {tunnelInfo.protocol}</div>
-            )}
-          </div>
-        </div>
-
-        <div className="stat-card">
-          <div className="stat-icon orange">
-            <Info size={24} />
-          </div>
+          <div className="stat-icon orange"><Play size={24} /></div>
           <div className="stat-content">
             <div className="stat-value">{playitStatus.pid?.toString() || 'N/A'}</div>
-            <div className="stat-label">PID del Proceso</div>
+            <div className="stat-label">PID del proceso</div>
           </div>
         </div>
       </div>
+
+      {/* Estados reales, en orden */}
+      <div className="card" style={{ marginTop: '24px' }}>
+        <div className="card-header">
+          <h2 className="card-title">Estados reales</h2>
+        </div>
+        <div className="card-content">
+          <Check ok={playitStatus.executable_detected} label="1. Ejecutable detectado" />
+          <Check ok={playitStatus.process_started} label="2. Proceso iniciado" />
+          <Check ok={playitStatus.agent_linked} label="3. Agente vinculado a la cuenta" />
+          <Check ok={playitStatus.tunnel_connected} label="4. Túnel conectado" />
+          <p style={{ marginTop: '12px', fontSize: '0.75rem', color: 'var(--text-muted)' }}>
+            El estado no se marca como conectado solo porque el archivo exista: se basa en los eventos
+            reales que reporta el proceso de Playit.
+          </p>
+        </div>
+      </div>
+
+      {/* Claim link */}
+      {playitStatus.claim_link && (
+        <div className="card" style={{ marginTop: '24px', borderColor: 'var(--status-warning)' }}>
+          <div className="card-header">
+            <h2 className="card-title">Vinculación requerida</h2>
+          </div>
+          <div className="card-content">
+            <p style={{ fontSize: '0.875rem', color: 'var(--text-secondary)', marginBottom: '12px' }}>
+              Playit pide vincular este equipo a tu cuenta. Abre el enlace, inicia sesión y confirma.
+            </p>
+            <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+              <a className="btn btn-primary" href={playitStatus.claim_link} target="_blank" rel="noreferrer">
+                <ExternalLink size={16} />
+                <span>Abrir enlace</span>
+              </a>
+              <button className="btn btn-secondary" onClick={() => copyToClipboard(playitStatus.claim_link!)}>
+                <Copy size={16} />
+                <span>Copiar enlace</span>
+              </button>
+            </div>
+            <code style={{ display: 'block', marginTop: '12px', fontSize: '0.75rem', wordBreak: 'break-all' }}>
+              {playitStatus.claim_link}
+            </code>
+          </div>
+        </div>
+      )}
+
+      {/* Public address */}
+      {playitStatus.public_address && (
+        <div className="card" style={{ marginTop: '24px' }}>
+          <div className="card-header">
+            <h2 className="card-title">Dirección para conectarse</h2>
+            <button className="btn btn-secondary btn-sm" onClick={() => copyToClipboard(playitStatus.public_address!)}>
+              <Copy size={16} />
+              <span>Copiar</span>
+            </button>
+          </div>
+          <div className="card-content">
+            <code style={{ fontSize: '1rem', wordBreak: 'break-all' }}>{playitStatus.public_address}</code>
+          </div>
+        </div>
+      )}
 
       {/* Main Actions */}
       <div className="card" style={{ marginTop: '24px' }}>
@@ -140,145 +226,48 @@ export function PlayitPage() {
         <div className="card-content">
           <div className="actions-grid">
             <button
-              className={`action-btn ${playitStatus.is_running ? '' : 'primary'}`}
-              onClick={startPlayit}
-              disabled={playitStatus.is_running || !playitPath}
+              className={`action-btn ${playitStatus.process_started ? '' : 'primary'}`}
+              onClick={handleStart}
+              disabled={playitStatus.process_started || !playitStatus.executable_detected}
             >
               <Play size={28} />
               <span>INICIAR PLAYIT</span>
             </button>
             <button
-              className={`action-btn ${playitStatus.is_running ? 'primary' : ''}`}
-              onClick={stopPlayit}
-              disabled={!playitStatus.is_running}
+              className={`action-btn ${playitStatus.process_started ? 'primary' : ''}`}
+              onClick={handleStop}
+              disabled={!playitStatus.process_started}
             >
               <Square size={28} />
               <span>DETENER PLAYIT</span>
             </button>
-            <button className="action-btn" onClick={handleDetectPlayit} disabled={detecting}>
-              <RefreshCw size={28} />
-              <span>DETECTAR PLAYIT</span>
-            </button>
-            <button className="action-btn" onClick={() => setShowAuthInfo(!showAuthInfo)}>
-              <Settings size={28} />
-              <span>INFO DE AUTENTICACIÓN</span>
+            <button className="action-btn" onClick={() => setShowLog(!showLog)}>
+              <ScrollText size={28} />
+              <span>{showLog ? 'OCULTAR LOG' : 'VER LOG'}</span>
             </button>
           </div>
+          {!playitStatus.executable_detected && (
+            <p style={{ marginTop: '12px', fontSize: '0.875rem', color: 'var(--status-warning)', display: 'flex', gap: '8px', alignItems: 'center' }}>
+              <AlertCircle size={16} />
+              Configura la ruta del ejecutable de Playit más abajo para poder iniciarlo.
+            </p>
+          )}
         </div>
       </div>
 
-      {/* Tunnel Info */}
-      {(tunnelInfo || playitStatus.tunnel_info) && (
+      {showLog && (
         <div className="card" style={{ marginTop: '24px' }}>
           <div className="card-header">
-            <h2 className="card-title">Información del Túnel</h2>
-            <div style={{ display: 'flex', gap: '8px' }}>
-              <button className="btn btn-secondary btn-sm btn-icon" onClick={() => copyToClipboard(tunnelInfo?.address || playitStatus.tunnel_info?.address || '')} title="Copiar dirección">
-                <Copy size={16} />
-              </button>
-              <button className="btn btn-secondary btn-sm btn-icon" onClick={() => window.open(`https://playit.gg`, '_blank')} title="Abrir Playit.gg">
-                <ExternalLink size={16} />
-              </button>
-            </div>
+            <h2 className="card-title">Últimas líneas de Playit</h2>
           </div>
           <div className="card-content">
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '16px' }}>
-              <div>
-                <div className="form-label">ID del Túnel</div>
-                <div style={{ fontFamily: 'monospace', fontSize: '0.875rem', wordBreak: 'break-all' }}>
-                  {tunnelInfo?.tunnel_id || playitStatus.tunnel_info?.tunnel_id || 'N/A'}
-                </div>
-              </div>
-              <div>
-                <div className="form-label">Puerto</div>
-                <div style={{ fontWeight: 500 }}>{tunnelInfo?.port || playitStatus.tunnel_info?.port || 'N/A'}</div>
-              </div>
-              <div>
-                <div className="form-label">Protocolo</div>
-                <span className="badge badge-cyan">{tunnelInfo?.protocol || playitStatus.tunnel_info?.protocol || 'N/A'}</span>
-              </div>
-              <div>
-                <div className="form-label">Dirección Completa</div>
-                <div style={{ fontFamily: 'monospace', fontSize: '0.875rem', wordBreak: 'break-all' }}>
-                  {tunnelInfo?.address || playitStatus.tunnel_info?.address || 'N/A'}
-                </div>
-              </div>
-              <div>
-                <div className="form-label">Estado</div>
-                <span className={`badge ${tunnelInfo?.is_active || playitStatus.tunnel_info?.is_active ? 'badge-running' : 'badge-stopped'}`}>
-                  {tunnelInfo?.is_active || playitStatus.tunnel_info?.is_active ? 'Activo' : 'Inactivo'}
-                </span>
-              </div>
-            </div>
-            
-            <div style={{ marginTop: '24px', padding: '16px', background: 'var(--color-primary-light)', borderRadius: '8px', border: '1px solid var(--glass-border)' }}>
-              <h4 style={{ marginBottom: '12px', display: 'flex', alignItems: 'center', gap: '8px' }}>
-                <Info size={18} style={{ color: 'var(--color-accent-cyan)' }} />
-                Cómo conectarse
-              </h4>
-              <p style={{ color: 'var(--text-secondary)', marginBottom: '12px', fontSize: '0.875rem' }}>
-                Los jugadores pueden conectarse usando la dirección del túnel mostrada arriba.
-                El puerto y protocolo dependen de la configuración de tu túnel en Playit.gg.
-              </p>
-              <div style={{ display: 'flex', gap: '12px', flexWrap: 'wrap' }}>
-                <code style={{ background: 'var(--color-primary)', padding: '8px 12px', borderRadius: '6px', fontSize: '0.875rem', border: '1px solid var(--glass-border)' }}>
-                  {tunnelInfo?.address || playitStatus.tunnel_info?.address || 'tu-tunel.playit.gg:19132'}
-                </code>
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Authentication Info */}
-      {showAuthInfo && (
-        <div className="card" style={{ marginTop: '24px' }}>
-          <div className="card-header">
-            <h2 className="card-title">Información de Autenticación</h2>
-          </div>
-          <div className="card-content">
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(300px, 1fr))', gap: '24px' }}>
-              <div>
-                <h4 style={{ marginBottom: '16px', display: 'flex', alignItems: 'center', gap: '8px' }}>
-                  <Key size={18} />
-                  Cómo funciona la autenticación
-                </h4>
-                <ul style={{ color: 'var(--text-secondary)', fontSize: '0.875rem', lineHeight: 1.8, paddingLeft: '20px' }}>
-                  <li>Playit.gg usa un sistema de <strong>claim codes</strong> (códigos de reclamación)</li>
-                  <li>La primera vez, ejecuta <code>playit.exe</code> manualmente para autenticarte</li>
-                  <li>Las credenciales se guardan en <code>%APPDATA%/playit</code> o en la carpeta del ejecutable</li>
-                  <li>SERVER BEDROCK INTERFACE detecta y usa la autenticación existente <strong>sin modificarla</strong></li>
-                  <li>No se crean nuevos túneles ni se cambian puertos/protocolos</li>
-                </ul>
-              </div>
-              <div>
-                <h4 style={{ marginBottom: '16px', display: 'flex', alignItems: 'center', gap: '8px' }}>
-                  <AlertCircle size={18} style={{ color: 'var(--status-warning)' }} />
-                  Requisitos
-                </h4>
-                <ul style={{ color: 'var(--text-secondary)', fontSize: '0.875rem', lineHeight: 1.8, paddingLeft: '20px' }}>
-                  <li>Playit instalado en <code>tools/playit/playit.exe</code> dentro del servidor</li>
-                  <li>Ejecutable <code>playit.exe</code> oficial de playit.gg</li>
-                  <li>Autenticación previa completada (claim code usado)</li>
-                  <li>Túnel configurado en la web de playit.gg</li>
-                </ul>
-              </div>
-            </div>
-            
-            <div style={{ marginTop: '24px', padding: '16px', background: 'rgba(16, 185, 129, 0.1)', borderRadius: '8px', border: '1px solid rgba(16, 185, 129, 0.2)' }}>
-              <h4 style={{ marginBottom: '12px', display: 'flex', alignItems: 'center', gap: '8px', color: 'var(--status-running)' }}>
-                <CheckCircle size={18} />
-                Primer uso - Pasos recomendados
-              </h4>
-              <ol style={{ color: 'var(--text-secondary)', fontSize: '0.875rem', lineHeight: 2, paddingLeft: '20px' }}>
-                <li>Descarga <code>playit.exe</code> oficial de <a href="https://playit.gg/download" target="_blank" style={{ color: 'var(--color-accent-cyan)' }}>playit.gg/download</a></li>
-                <li>Colócalo en <code>tools/playit/playit.exe</code> dentro de tu carpeta del servidor</li>
-                <li>Ejecuta <code>playit.exe</code> manualmente desde CMD/PowerShell</li>
-                <li>Sigue las instrucciones para autenticar (claim code)</li>
-                <li>Configura tu túnel en la web de Playit.gg</li>
-                <li>Vuelve a SERVER BEDROCK INTERFACE y usa "Detectar Playit"</li>
-              </ol>
-            </div>
+            {playitStatus.last_lines.length === 0 ? (
+              <p style={{ fontSize: '0.875rem', color: 'var(--text-muted)' }}>Todavía no hay salida del proceso.</p>
+            ) : (
+              <pre style={{ maxHeight: '260px', overflow: 'auto', fontSize: '0.7rem', background: 'var(--color-primary)', padding: '8px', borderRadius: '6px', whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>
+                {playitStatus.last_lines.join('\n')}
+              </pre>
+            )}
           </div>
         </div>
       )}
@@ -286,30 +275,34 @@ export function PlayitPage() {
       {/* Path Configuration */}
       <div className="card" style={{ marginTop: '24px' }}>
         <div className="card-header">
-          <h2 className="card-title">Configuración de Ruta</h2>
+          <h2 className="card-title">Ruta del ejecutable</h2>
         </div>
         <div className="card-content">
           <div className="form-group">
-            <label className="form-label">Ruta del ejecutable Playit</label>
-            <div style={{ display: 'flex', gap: '12px' }}>
+            <label className="form-label">Ejecutable de Playit (por ejemplo playit-windows-x86_64-signed.exe)</label>
+            <div style={{ display: 'flex', gap: '12px', flexWrap: 'wrap' }}>
               <input
                 type="text"
                 className="form-input"
                 value={playitPath}
                 onChange={(e) => setPlayitPath(e.target.value)}
-                placeholder="C:\\ruta\\al\\servidor\\tools\\playit\\playit.exe"
-                style={{ flex: 1 }}
+                placeholder="C:\ruta\al\servidor\playit.exe"
+                style={{ flex: 1, minWidth: '240px' }}
               />
               <button className="btn btn-secondary" onClick={handleDetectPlayit} disabled={detecting}>
                 <RefreshCw size={18} className={detecting ? 'animate-spin' : ''} />
                 <span>Detectar</span>
               </button>
+              <button className="btn btn-primary" onClick={handleSavePath} disabled={saving || !playitPath}>
+                <Save size={18} />
+                <span>Guardar</span>
+              </button>
             </div>
           </div>
-          <button className="btn btn-primary" onClick={() => updatePlayitConfig(playitPath)} disabled={!playitPath}>
-            <Save size={18} />
-            <span>Guardar Configuración</span>
-          </button>
+          <p style={{ fontSize: '0.75rem', color: 'var(--text-muted)', display: 'flex', gap: '6px', alignItems: 'center' }}>
+            <CheckCircle size={14} />
+            La ruta puede ser absoluta o estar junto al servidor. No se asume el nombre playit.exe.
+          </p>
         </div>
       </div>
     </div>

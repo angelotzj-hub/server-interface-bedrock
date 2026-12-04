@@ -1,8 +1,8 @@
 use crate::database::{add_console_log, clear_console_logs};
 use crate::models::ConsoleLog;
 use crate::server::ServerProcessState;
-use anyhow::{Context, Result};
-use tauri::{AppHandle, Emitter, Manager, State};
+use anyhow::Result;
+use tauri::{AppHandle, Emitter, State};
 
 #[tauri::command]
 pub async fn get_console_logs(
@@ -21,63 +21,51 @@ pub async fn send_command(
     state: State<'_, ServerProcessState>,
     command: String,
 ) -> Result<bool, String> {
-    let pid = {
-        let guard = state.pid.lock().unwrap();
-        *guard
-    };
-
-    if let Some(_pid) = pid {
-        // Get the process and write to stdin
-        let child = {
-            let mut guard = state.process.lock().unwrap();
-            guard.take()
-        };
-
-        if let Some(mut child) = child {
-            if let Some(stdin) = child.stdin.take() {
-                use tokio::io::AsyncWriteExt;
-                let mut stdin = stdin;
-                let cmd_with_newline = format!("{}\n", command);
-                stdin
-                    .write_all(cmd_with_newline.as_bytes())
-                    .await
-                    .map_err(|e| e.to_string())?;
-                stdin.flush().await.map_err(|e| e.to_string())?;
-
-                *state.process.lock().unwrap() = Some(child);
-
-                // Log the command
-                let _ = add_console_log(
-                    &app_handle,
-                    &ConsoleLog {
-                        id: 0,
-                        timestamp: chrono::Utc::now().to_rfc3339(),
-                        level: "command".to_string(),
-                        source: "server".to_string(),
-                        message: format!("> {}", command),
-                        raw_line: Some(command.clone()),
-                    },
-                );
-
-                let _ = app_handle.emit(
-                    "console-log",
-                    ConsoleLog {
-                        id: 0,
-                        timestamp: chrono::Utc::now().to_rfc3339(),
-                        level: "command".to_string(),
-                        source: "server".to_string(),
-                        message: format!("> {}", command),
-                        raw_line: Some(command),
-                    },
-                );
-
-                return Ok(true);
-            }
-            *state.process.lock().unwrap() = Some(child);
-        }
+    // Never allow command injection through newlines.
+    let command = command.trim();
+    if command.is_empty() {
+        return Err("Comando vacío".to_string());
+    }
+    if command.contains('\n') || command.contains('\r') {
+        return Err("El comando no puede contener saltos de línea".to_string());
     }
 
-    Err("Server is not running or stdin not available".to_string())
+    let pid = *state.pid.lock().unwrap();
+    if pid
+        .map(crate::server::is_process_running_sysinfo)
+        .unwrap_or(false)
+        == false
+    {
+        return Err("El servidor no está en ejecución".to_string());
+    }
+
+    {
+        use tokio::io::AsyncWriteExt;
+        let mut guard = state.stdin.lock().await;
+        let stdin = guard
+            .as_mut()
+            .ok_or_else(|| "El stdin del servidor no está disponible".to_string())?;
+        let cmd_with_newline = format!("{}\n", command);
+        stdin
+            .write_all(cmd_with_newline.as_bytes())
+            .await
+            .map_err(|e| e.to_string())?;
+        stdin.flush().await.map_err(|e| e.to_string())?;
+    }
+
+    let log = ConsoleLog {
+        id: 0,
+        timestamp: chrono::Utc::now().to_rfc3339(),
+        level: "command".to_string(),
+        source: "server".to_string(),
+        message: format!("> {}", command),
+        raw_line: Some(command.to_string()),
+    };
+
+    let _ = add_console_log(&app_handle, &log);
+    let _ = app_handle.emit("console-log", log);
+
+    Ok(true)
 }
 
 #[tauri::command]

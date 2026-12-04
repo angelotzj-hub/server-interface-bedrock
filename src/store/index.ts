@@ -164,6 +164,11 @@ export const useAppStore = create<AppState>()(
         is_running: false,
         players_online: 0,
         max_players: 0,
+        server_state: 'Detenido',
+        server_started: false,
+        process_alive: false,
+        port_responding: false,
+        last_lines: [],
       },
       setServerStatus: (status) => set({ serverStatus: status }),
       startServer: async () => {
@@ -186,6 +191,13 @@ export const useAppStore = create<AppState>()(
       playitStatus: {
         is_running: false,
         is_authenticated: false,
+        tunnel_state: 'No detectado',
+        last_lines: [],
+        executable_detected: false,
+        process_started: false,
+        agent_linked: false,
+        tunnel_connected: false,
+        tunnel_count: 0,
       },
       setPlayitStatus: (status) => set({ playitStatus: status }),
       startPlayit: async () => {

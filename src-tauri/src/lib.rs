@@ -122,8 +122,42 @@ pub fn run() {
             get_migration_backup_dir,
             get_desktop_path,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application")
+        .run(|app_handle, event| {
+            if matches!(event, tauri::RunEvent::Exit) {
+                cleanup_child_processes(app_handle);
+            }
+        });
+}
+
+/// Kill only the children this app started, so closing the app never leaves
+/// an orphan server or Playit process behind.
+fn cleanup_child_processes(app_handle: &tauri::AppHandle) {
+    let mut pids: Vec<u32> = Vec::new();
+
+    if let Some(state) = app_handle.try_state::<server::ServerProcessState>() {
+        if let Some(pid) = *state.pid.lock().unwrap() {
+            pids.push(pid);
+        }
+    }
+    if let Some(state) = app_handle.try_state::<playit::PlayitProcessState>() {
+        if let Some(pid) = *state.pid.lock().unwrap() {
+            pids.push(pid);
+        }
+    }
+
+    if pids.is_empty() {
+        return;
+    }
+
+    let mut sys = sysinfo::System::new();
+    sys.refresh_processes(sysinfo::ProcessesToUpdate::All, true);
+    for pid in pids {
+        if let Some(process) = sys.process(sysinfo::Pid::from_u32(pid)) {
+            let _ = process.kill();
+        }
+    }
 }
 
 // Basic commands
