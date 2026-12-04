@@ -218,6 +218,29 @@ pub struct BackupInfo {
     pub created_at: String,
 }
 
+/// Result of a world import / activation / restore.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WorldOperationResult {
+    pub success: bool,
+    pub world_name: String,
+    pub world_path: String,
+    pub replaced: bool,
+    pub was_running: bool,
+    pub backup_path: Option<String>,
+    pub warnings: Vec<String>,
+}
+
+/// Read-only information about a `.mcworld` file before importing it.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct McworldInspection {
+    pub valid: bool,
+    pub suggested_name: String,
+    pub exists: bool,
+    pub level_dat: bool,
+    pub file_count: usize,
+    pub error: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ConsoleLog {
     pub id: i64,

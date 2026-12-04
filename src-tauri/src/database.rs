@@ -387,6 +387,12 @@ pub fn update_world(app_handle: &tauri::AppHandle, world: &WorldInfo) -> Result<
     Ok(())
 }
 
+pub fn delete_world(app_handle: &tauri::AppHandle, id: &str) -> Result<()> {
+    let conn = get_db_connection(app_handle)?;
+    conn.execute("DELETE FROM worlds WHERE id = ?1", params![id])?;
+    Ok(())
+}
+
 // Backups
 pub fn get_all_backups(app_handle: &tauri::AppHandle) -> Result<Vec<BackupInfo>> {
     let conn = get_db_connection(app_handle)?;

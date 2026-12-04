@@ -1,9 +1,12 @@
 use crate::database::{add_backup, get_all_backups, update_backup_status};
-use crate::models::BackupInfo;
-use crate::utils::{calculate_dir_size, copy_dir_all, format_bytes, get_backups_dir};
-use anyhow::{Context, Result};
+use crate::models::{BackupInfo, WorldOperationResult};
+use crate::server::ServerProcessState;
+use crate::utils::{calculate_dir_size, copy_dir_all, get_backups_dir};
+use crate::worlds::{server_is_running, validate_world_dir};
+use anyhow::Result;
 use std::path::PathBuf;
-use tauri::{AppHandle, Emitter};
+use std::time::Duration;
+use tauri::{AppHandle, Emitter, State};
 use uuid::Uuid;
 
 #[tauri::command]
@@ -79,48 +82,115 @@ pub async fn create_backup(
 #[tauri::command]
 pub async fn restore_backup(
     app_handle: AppHandle,
+    state: State<'_, ServerProcessState>,
     backup_id: String,
     target_path: Option<String>,
-) -> Result<bool, String> {
+) -> Result<WorldOperationResult, String> {
     let backups = get_all_backups(&app_handle).map_err(|e| e.to_string())?;
-    let backup = backups.iter().find(|b| b.id == backup_id);
+    let backup = backups
+        .iter()
+        .find(|b| b.id == backup_id)
+        .ok_or_else(|| "Copia de seguridad no encontrada".to_string())?;
 
-    if let Some(backup) = backup {
-        let backup_path = PathBuf::from(&backup.backup_path);
-        let restore_path = target_path
-            .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from(&backup.source_path));
-
-        if !backup_path.exists() {
-            return Err("Backup directory does not exist".to_string());
-        }
-
-        // Create a backup of current state before restoring
-        if restore_path.exists() {
-            let pre_restore_dir = get_backups_dir().join("pre_restore");
-            std::fs::create_dir_all(&pre_restore_dir).map_err(|e| e.to_string())?;
-
-            let timestamp = chrono::Utc::now().format("%Y%m%d_%H%M%S");
-            let pre_restore_path =
-                pre_restore_dir.join(format!("pre_restore_{}_{}", backup.name, timestamp));
-
-            copy_dir_all(&restore_path, &pre_restore_path).map_err(|e| e.to_string())?;
-        }
-
-        // Remove current
-        if restore_path.exists() {
-            std::fs::remove_dir_all(&restore_path).map_err(|e| e.to_string())?;
-        }
-
-        // Restore from backup
-        copy_dir_all(&backup_path, &restore_path).map_err(|e| e.to_string())?;
-
-        let _ = app_handle.emit("backup-restored", backup_id);
-
-        Ok(true)
-    } else {
-        Err("Backup not found".to_string())
+    let backup_path = PathBuf::from(&backup.backup_path);
+    if !backup_path.exists() {
+        return Err("La carpeta de la copia de seguridad no existe".to_string());
     }
+
+    if backup.backup_type == "world" {
+        validate_world_dir(&backup_path)
+            .map_err(|e| format!("La copia no es un mundo válido: {}", e))?;
+    }
+
+    let restore_path = target_path
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(&backup.source_path));
+    if restore_path.as_os_str().is_empty() {
+        return Err("No se pudo determinar la ruta de destino".to_string());
+    }
+
+    // Stop the server if it is running: files must not change under it.
+    let was_running = server_is_running(state.inner());
+    if was_running {
+        let _ = crate::server::stop_server(app_handle.clone(), state.clone()).await;
+        let mut waited = 0;
+        while server_is_running(state.inner()) && waited < 20 {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            waited += 1;
+        }
+        if server_is_running(state.inner()) {
+            return Err("No se pudo detener el servidor para restaurar la copia".to_string());
+        }
+    }
+
+    // Never overwrite without a safety copy of the current state.
+    let pre_restore = if restore_path.exists() {
+        let pre_restore_dir = get_backups_dir().join("pre_restore");
+        std::fs::create_dir_all(&pre_restore_dir).map_err(|e| e.to_string())?;
+        let timestamp = chrono::Utc::now().format("%Y%m%d_%H%M%S");
+        let pre_restore_path = pre_restore_dir.join(format!(
+            "pre_restore_{}_{}",
+            sanitize_file_name(&backup.name),
+            timestamp
+        ));
+        copy_dir_all(&restore_path, &pre_restore_path).map_err(|e| e.to_string())?;
+        Some(pre_restore_path)
+    } else {
+        None
+    };
+
+    let restore_result = (|| -> Result<()> {
+        if restore_path.exists() {
+            std::fs::remove_dir_all(&restore_path)?;
+        }
+        copy_dir_all(&backup_path, &restore_path)?;
+        if backup.backup_type == "world" {
+            validate_world_dir(&restore_path)?;
+        }
+        Ok(())
+    })();
+
+    if let Err(e) = restore_result {
+        if let Some(pre) = &pre_restore {
+            let _ = std::fs::remove_dir_all(&restore_path);
+            let _ = copy_dir_all(pre, &restore_path);
+        }
+        return Err(format!("No se pudo restaurar la copia: {}", e));
+    }
+
+    let world_name = restore_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or(&backup.name)
+        .to_string();
+
+    if backup.backup_type == "world" {
+        let _ = crate::worlds::scan_worlds(app_handle.clone()).await;
+    }
+
+    let _ = app_handle.emit("backup-restored", backup_id);
+
+    Ok(WorldOperationResult {
+        success: true,
+        world_name,
+        world_path: restore_path.to_string_lossy().to_string(),
+        replaced: true,
+        was_running,
+        backup_path: pre_restore.map(|p| p.to_string_lossy().to_string()),
+        warnings: Vec::new(),
+    })
+}
+
+fn sanitize_file_name(name: &str) -> String {
+    name.chars()
+        .map(|c| {
+            if matches!(c, '\\' | '/' | ':' | '*' | '?' | '"' | '<' | '>' | '|') {
+                '_'
+            } else {
+                c
+            }
+        })
+        .collect()
 }
 
 #[tauri::command]
@@ -168,6 +238,7 @@ pub async fn verify_backup(
         if !backup_path.exists() {
             return Ok(BackupVerificationResult {
                 exists: false,
+                backup_path: backup_path.to_string_lossy().to_string(),
                 size_bytes: 0,
                 file_count: 0,
                 is_complete: false,
@@ -184,8 +255,9 @@ pub async fn verify_backup(
                 Ok(entry) => {
                     if entry.file_type().is_file() {
                         file_count += 1;
-                        if let Ok(metadata) = entry.metadata() {
-                            total_size += metadata.len();
+                        match entry.metadata() {
+                            Ok(metadata) => total_size += metadata.len(),
+                            Err(e) => errors.push(format!("Metadata error: {}", e)),
                         }
                     }
                 }
@@ -195,10 +267,29 @@ pub async fn verify_backup(
             }
         }
 
-        let is_complete = backup.status == "completed" && errors.is_empty();
+        if backup.status != "completed" {
+            errors.push(format!("El estado del backup es '{}', no 'completed'", backup.status));
+        }
+        if file_count == 0 {
+            errors.push("El backup no contiene archivos".to_string());
+        }
+        if backup.size_bytes > 0 && total_size != backup.size_bytes {
+            errors.push(format!(
+                "El tamaño del backup cambió (registrado: {}, actual: {})",
+                backup.size_bytes, total_size
+            ));
+        }
+        if backup.backup_type == "world" {
+            if let Err(e) = validate_world_dir(&backup_path) {
+                errors.push(format!("El mundo no es válido: {}", e));
+            }
+        }
+
+        let is_complete = errors.is_empty();
 
         Ok(BackupVerificationResult {
             exists: true,
+            backup_path: backup_path.to_string_lossy().to_string(),
             size_bytes: total_size,
             file_count,
             is_complete,
@@ -212,6 +303,7 @@ pub async fn verify_backup(
 #[derive(serde::Serialize)]
 pub struct BackupVerificationResult {
     pub exists: bool,
+    pub backup_path: String,
     pub size_bytes: u64,
     pub file_count: usize,
     pub is_complete: bool,

@@ -1,20 +1,43 @@
 import { useState } from 'react';
 import { useAppStore } from '../store';
+import type { WorldOperationResult, McworldInspection } from '../types';
 import {
   RotateCcw, FolderOpen,
   Globe, Database,
   Search, MoreVertical, X,
-  FileText
+  FileText, Save
 } from 'lucide-react';
 import { formatBytes, formatDate } from '../utils/helpers';
 
 export function WorldsPage() {
-  const { worlds, createWorldBackup, openWorldFolder, scanWorlds, selectWorldDirectory, selectMcworldFile } = useAppStore();
+  const {
+    worlds, serverStatus, createWorldBackup, createHoldBackup, openWorldFolder, scanWorlds,
+    selectWorldDirectory, selectMcworldFile,
+    importMcworld, inspectMcworld,
+  } = useAppStore();
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedWorld, setSelectedWorld] = useState<string | null>(null);
   const [showDetails, setShowDetails] = useState(false);
   const [creatingBackup, setCreatingBackup] = useState(false);
   const [importingWorld, setImportingWorld] = useState(false);
+  const [importMode, setImportMode] = useState<'replace' | 'rename' | 'cancel'>('rename');
+  const [inspection, setInspection] = useState<McworldInspection | null>(null);
+  const [mcworldPath, setMcworldPath] = useState<string | null>(null);
+  const [worldName, setWorldName] = useState('');
+
+  const handleCreateWorldBackup = async (worldId: string, hot: boolean) => {
+    setCreatingBackup(true);
+    try {
+      const backup = hot
+        ? await createHoldBackup(worldId)
+        : await createWorldBackup(worldId);
+      alert(`Backup creado: ${backup.name} (${formatBytes(backup.size_bytes)})`);
+    } catch (error) {
+      alert(`No se pudo crear el backup: ${error}`);
+    } finally {
+      setCreatingBackup(false);
+    }
+  };
 
   const filteredWorlds = worlds.filter(world => 
     world.name.toLowerCase().includes(searchQuery.toLowerCase())
@@ -25,7 +48,6 @@ export function WorldsPage() {
     try {
       const path = await selectWorldDirectory();
       if (path) {
-        // Trigger scan to pick up the new world
         await scanWorlds();
       }
     } catch (error) {
@@ -35,17 +57,40 @@ export function WorldsPage() {
     }
   };
 
-  const handleImportMcworld = async () => {
-    setImportingWorld(true);
+  const handleSelectMcworld = async () => {
     try {
       const path = await selectMcworldFile();
       if (path) {
-        // Notify user that mcworld import requires manual extraction
-        // The path is returned for further processing
-        console.log('Mcworld file selected:', path);
+        setMcworldPath(path);
+        const insp = await inspectMcworld(path);
+        setInspection(insp);
+        setWorldName(insp.suggested_name);
       }
     } catch (error) {
-      console.error('Failed to import mcworld:', error);
+      alert('No se pudo inspeccionar el archivo .mcworld: ' + error);
+    }
+  };
+
+  const handleConfirmImport = async () => {
+    if (!mcworldPath) return;
+    setImportingWorld(true);
+    try {
+      const result: WorldOperationResult = await importMcworld(
+        mcworldPath,
+        worldName,
+        importMode
+      );
+      if (result.success) {
+        await scanWorlds();
+        setMcworldPath(null);
+        setInspection(null);
+        setWorldName('');
+        alert('Mundo importado: ' + result.world_name + (result.warnings.length > 0 ? '\nAvisos: ' + result.warnings.join(', ') : ''));
+      } else {
+        alert('No se pudo importar: ' + (result.warnings.join(', ') || 'error desconocido'));
+      }
+    } catch (error) {
+      alert('Error al importar: ' + error);
     } finally {
       setImportingWorld(false);
     }
@@ -68,12 +113,73 @@ export function WorldsPage() {
             <FolderOpen size={18} />
             <span>Importar Carpeta</span>
           </button>
-          <button className="btn btn-secondary" onClick={handleImportMcworld} disabled={creatingBackup || importingWorld}>
+          <button className="btn btn-secondary" onClick={handleSelectMcworld} disabled={creatingBackup || importingWorld}>
             <FileText size={18} />
             <span>Importar .mcworld</span>
           </button>
         </div>
       </div>
+
+      {/* .mcworld import panel */}
+      {mcworldPath && inspection && (
+        <div className="card" style={{ marginBottom: '24px', border: '1px solid var(--glass-border)', borderRadius: '8px' }}>
+          <div className="card-header">
+            <h2 className="card-title">Importar .mcworld</h2>
+          </div>
+          <div className="card-content">
+            <div style={{ marginBottom: '16px' }}>
+              <div style={{ fontWeight: 600, marginBottom: '8px' }}>{inspection.suggested_name}</div>
+              <div style={{ fontSize: '0.875rem', color: 'var(--text-muted)' }}>
+                {inspection.file_count} archivos • {inspection.level_dat ? 'Contiene level.dat válido' : 'Sin level.dat válido'}
+              </div>
+              {inspection.error && <div style={{ color: 'var(--status-stopped)', fontSize: '0.875rem', marginTop: '8px' }}>⚠ {inspection.error}</div>}
+              {!inspection.valid && <div style={{ color: 'var(--status-stopped)', fontWeight: 500, marginTop: '8px' }}>Este archivo no es un mundo válido.</div>}
+            </div>
+            {inspection.valid && (
+              <div style={{ display: 'flex', gap: '12px', flexWrap: 'wrap', alignItems: 'center' }}>
+                <div>
+                  <label className="form-label">Nombre del mundo</label>
+                  <input
+                    type="text"
+                    className="form-input"
+                    value={worldName}
+                    onChange={(e) => setWorldName(e.target.value)}
+                    placeholder="Nombre del mundo"
+                    style={{ width: '240px' }}
+                  />
+                </div>
+                <div>
+                  <label className="form-label">Si ya existe</label>
+                  <select
+                    className="form-select"
+                    value={importMode}
+                    onChange={(e) => setImportMode(e.target.value as any)}
+                    style={{ width: '200px' }}
+                  >
+                    <option value="rename">Renombrar (no sobrescribir)</option>
+                    <option value="replace">Reemplazar existente</option>
+                  </select>
+                </div>
+                <button
+                  className="btn btn-primary"
+                  onClick={handleConfirmImport}
+                  disabled={importingWorld || !inspection.valid}
+                >
+                  <Save size={18} />
+                  <span>Importar Mundo</span>
+                </button>
+                <button
+                  className="btn btn-secondary"
+                  onClick={() => { setMcworldPath(null); setInspection(null); setWorldName(''); }}
+                >
+                  <X size={18} />
+                  <span>Cancelar</span>
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
 
       {/* Search */}
       <div className="card" style={{ marginBottom: '24px' }}>
@@ -171,11 +277,24 @@ export function WorldsPage() {
                         </button>
                         <button
                           className="btn btn-primary btn-sm btn-icon"
-                          onClick={(e) => { e.stopPropagation(); setCreatingBackup(true); createWorldBackup(world.id).then(() => setCreatingBackup(false)); }}
+                          onClick={(e) => { e.stopPropagation(); handleCreateWorldBackup(world.id, false); }}
                           disabled={creatingBackup}
                           title="Crear backup"
                         >
                           {creatingBackup ? <RotateCcw size={16} className="animate-spin" /> : <Database size={16} />}
+                        </button>
+                        <button
+                          className="btn btn-warning btn-sm btn-icon"
+                          title="Backup en caliente"
+                          disabled={creatingBackup || !serverStatus.is_running || !world.is_active}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            if (window.confirm('¿Crear backup en caliente del mundo activo? El servidor guardará y pausará temporalmente el mundo, hará la copia y luego lo reanudará.')) {
+                              handleCreateWorldBackup(world.id, true);
+                            }
+                          }}
+                        >
+                          <RotateCcw size={14} />
                         </button>
                         <button
                           className="btn btn-secondary btn-sm btn-icon"

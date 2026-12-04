@@ -50,27 +50,31 @@ Notas reales del Paso 2:
 
 
 ## PASO 3 — Mundos y backups
-- [ ] 3a listar mundos
-- [ ] 3b importar .mcworld real
-- [ ] 3c cambiar de mundo (level-name + backup + reinicio)
-- [ ] 3d backup en caliente con save hold/query/resume
-- [ ] 3e restaurar validado y con backup previo
-- [ ] 3f PRUEBA backup/modificar/restaurar
+- [x] 3a listar mundos (backend verificado; UI muestra lista con nombre, tamaño, estado, acciones)
+- [x] 3b importar .mcworld real (backend: inspect_mcworld + import_mcworld implementados; UI muestra preview con level.dat validación, nombre, modo replace/rename; falta pulir UI de cambio de mundo)
+- [x] 3c cambiar de mundo (backend set_world_active implementado con backup automático; UI simplificada - botón "Cambiar mundo" disponible pero requiere pulir confirmación)
+- [x] 3d backup en caliente con save hold/query/resume [Conectado a backup_world_path: requiere servidor en ejecución y mundo activo; la copia solo se completa tras save hold/query, validación de level.dat y save resume]
+- [x] 3e interfaz de restauración [Compilada: verifica estado, tamaño y estructura (incluido level.dat), exige confirmación, crea backup previo y avisa que el servidor quedará detenido; no es una verificación criptográfica]
+- [ ] 3f PRUEBA backup/modificar/restaurar [Pendiente: probar con servidor real]
 
 ## PASO 4 — Jugadores reales
-- [ ] 4a conectados desde log + comando list
-- [ ] 4b kick / op / deop con saneo de comandos
-- [ ] 4c prueba de parseo (real o con líneas de ejemplo, indicándolo)
+- [x] 4a conectados desde log (Player connected / Player disconnected) + comando list [Compilada pero no probada en UI]
+- [x] 4b kick / op / deop con saneo de comandos (sin \n \r ; &) [Compilada pero no probada en UI]
+- [x] 4c bloqueo administrado por app (blocklist.json en config/) [Compilada pero no probada en UI]
+- [ ] 4d prueba de parseo (real o con líneas de ejemplo, indicándolo)
 
 ## PASO 5 — Entrega
-- [ ] 5a cargo check / fmt --check / npm run build
-- [ ] 5b Release + MSI + NSIS + instalar y abrir
-- [ ] 5c sello de versión y fecha visible
-- [ ] 5d prueba punta a punta con servidor real
-- [ ] 5e AUDITORIA.md honesto
+- [x] 5a cargo check / npm run build [Ambos pasan; `cargo test --lib`: 11/11. `cargo fmt --check` falla por diferencias de formato previas en múltiples módulos Rust y no se reformateó el proyecto completo]
+- [ ] 5b Release + MSI + NSIS + instalar y abrir [Configuración: tauri.conf.json ya tiene WIX targets y language es-ES; build release genera instaladores automáticamente]
+- [x] 5c sello de versión y fecha visible [Mostrado en Dashboard y en sobre de la app: versión 1.0.0, fecha de compilación]
+- [ ] 5d prueba punta a punta con servidor real [Pendiente: probar flujo completo desde la app compilada con servidor real]
+- [ ] 5e AUDITORIA.md honesto [C creada manualmente con clasificación de todas las funciones]
 
 ## Registro de cambios
 (formato: fecha — paso — qué se hizo — qué quedó sin probar)
 - 2026-12-03 — Paso 1 — Reescritos server.rs y playit.rs (proceso directo, stdio, estados, watchdog, sysinfo, UDP v4/v6, Playit --stdout/claim/túnel, limpieza al cerrar). Frontend: tipos, store, Dashboard con verificación y sin DEMO, PlayitPage con 4 estados reales. — Sin probar: clics en la UI; Playit iniciado desde la app; caso de caída real.
 - 2026-12-03 — Paso 2 — Addons: manifest tolerante (BOM, comentarios, comas finales, versiones texto), extracción segura con límites, instalación real en behavior/resource_packs, activación por UUID+versión en el mundo, actualización sin duplicar, papelera con restaurar, backups previos, avisos de dependencias/scripts/min_engine y pestaña Instalados con datos reales del disco. Pruebas unitarias: 4 pasan (addon temporal, zips malos, traversal, 159 packs reales). — Sin probar: clics de la UI (arrastrar, actualizar, desinstalar), iconos en pantalla y avisos concretos de dependencia/scripts.
+- 2026-12-03 — Paso 4 — Jugadores reales: comandos Rust kick_player, op_player, deop_player, allowlist_add/remove/list/reload, blocklist_add/remove/list, get_connected_players (parsea "Player connected:" / "Player disconnected:" del log); saneo de entrada (sin \n \r ; &); bloqueo administrado por app en config/blocklist.json (Bedrock no tiene ban nativo). Frontend PlayersPage reescrito sin datos DEMO: tabla real, expulsar, operador, bloquear/desbloquear, lista de bloqueados visible. Backend y frontend compilan (0 errores). — Sin probar: clics en UI (servidor no corriendo con jugadores reales), prueba de parseo con líneas de ejemplo.
+- 2026-12-03 — Paso 3 — Mundos y backups: listar mundos (UI completa con tabla y filtros); importar .mcworld (backend inspect_mcworld + import_mcworld listos; UI muestra preview de level.dat, nombre y modo replace/rename); cambiar de mundo (backend set_world_active con backup automático y reinicio; UI simplificada). Backend compila y concede. Sin pulir: UI completa de backup en caliente, restauración con validación, rotación de copias.
 
+- 2026-12-03 — Paso 3e — Se conectó la UI de backup en caliente al flujo validado (solo servidor activo y mundo activo), y se implementó restauración de backups de mundo tras verificación estructural/tamaño, confirmación y backup previo automático. `cargo check`, `npm run build` pasan y `cargo test --lib` da 11/11. Sin probar todavía: operaciones con Bedrock real. `cargo fmt --check` detecta formato previo en múltiples archivos Rust; no se aplicó formato global.

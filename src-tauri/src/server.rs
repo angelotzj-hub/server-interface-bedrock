@@ -1,9 +1,10 @@
 use crate::database::get_server_config;
-use crate::models::{ConsoleLog, ServerStatus};
+use crate::models::{ConsoleLog, PlayerInfo, ServerStatus};
 use anyhow::Result;
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tauri::{AppHandle, Emitter, State};
@@ -38,6 +39,9 @@ struct Handles {
     exit_code: Arc<Mutex<Option<i32>>>,
     server_started: Arc<Mutex<bool>>,
     last_lines: Arc<Mutex<VecDeque<String>>>,
+    /// Monotonic counter of lines appended to `last_lines`. Let commands wait
+    /// for fresh output without confusing it with older lines.
+    output_seq: Arc<AtomicU64>,
     port: Arc<Mutex<Option<u16>>>,
     stop_requested: Arc<Mutex<bool>>,
 }
@@ -52,6 +56,7 @@ pub struct ServerProcessState {
     pub exit_code: Arc<Mutex<Option<i32>>>,
     pub server_started: Arc<Mutex<bool>>,
     pub last_lines: Arc<Mutex<VecDeque<String>>>,
+    pub output_seq: Arc<AtomicU64>,
     pub port: Arc<Mutex<Option<u16>>>,
     pub stop_requested: Arc<Mutex<bool>>,
 }
@@ -66,6 +71,7 @@ impl Default for ServerProcessState {
             exit_code: Arc::new(Mutex::new(None)),
             server_started: Arc::new(Mutex::new(false)),
             last_lines: Arc::new(Mutex::new(VecDeque::new())),
+            output_seq: Arc::new(AtomicU64::new(0)),
             port: Arc::new(Mutex::new(None)),
             stop_requested: Arc::new(Mutex::new(false)),
         }
@@ -82,6 +88,7 @@ impl ServerProcessState {
             exit_code: self.exit_code.clone(),
             server_started: self.server_started.clone(),
             last_lines: self.last_lines.clone(),
+            output_seq: self.output_seq.clone(),
             port: self.port.clone(),
             stop_requested: self.stop_requested.clone(),
         }
@@ -717,6 +724,497 @@ pub async fn send_raknet_ping(host: &str, port: u16) -> Result<bool> {
     }
 }
 
+// ----------------------------------------------------------------- player commands
+
+#[tauri::command]
+pub async fn kick_player(
+    app_handle: AppHandle,
+    state: State<'_, ServerProcessState>,
+    player_name: String,
+) -> Result<bool, String> {
+    let name = player_name.trim();
+    if name.is_empty() {
+        return Err("Nombre de jugador vacío".to_string());
+    }
+    if name.contains('\n') || name.contains('\r') || name.contains(';') || name.contains('&') {
+        return Err("Nombre de jugador no válido".to_string());
+    }
+
+    let pid = *state.pid.lock().unwrap();
+    if pid.map(|p| !crate::server::is_process_running_sysinfo(p)).unwrap_or(true) {
+        return Err("El servidor no está en ejecución".to_string());
+    }
+
+    let command = format!("kick {}", name);
+    {
+        let mut guard = state.stdin.lock().await;
+        let stdin = guard
+            .as_mut()
+            .ok_or_else(|| "El stdin del servidor no está disponible".to_string())?;
+        stdin.write_all(format!("{}\n", command).as_bytes()).await.map_err(|e| e.to_string())?;
+        stdin.flush().await.map_err(|e| e.to_string())?;
+    }
+
+    let _ = crate::database::add_console_log(
+        &app_handle,
+        &ConsoleLog {
+            id: 0,
+            timestamp: chrono::Utc::now().to_rfc3339(),
+            level: "command".to_string(),
+            source: "server".to_string(),
+            message: format!("> {}", command),
+            raw_line: Some(command.clone()),
+        },
+    );
+
+    Ok(true)
+}
+
+async fn change_player_permission(
+    app_handle: AppHandle,
+    state: State<'_, ServerProcessState>,
+    player_name: String,
+    permission: &str,
+) -> Result<bool, String> {
+    let name = player_name.trim();
+    if name.is_empty() {
+        return Err("Nombre de jugador vacío".to_string());
+    }
+    if name.contains('\n') || name.contains('\r') || name.contains(';') || name.contains('&') {
+        return Err("Nombre de jugador no válido".to_string());
+    }
+
+    let pid = *state.pid.lock().unwrap();
+    if pid.map(|p| !crate::server::is_process_running_sysinfo(p)).unwrap_or(true) {
+        return Err("El servidor no está en ejecución".to_string());
+    }
+
+    let command = format!("{} {}", permission, name);
+    {
+        let mut guard = state.stdin.lock().await;
+        let stdin = guard
+            .as_mut()
+            .ok_or_else(|| "El stdin del servidor no está disponible".to_string())?;
+        stdin.write_all(format!("{}\n", command).as_bytes()).await.map_err(|e| e.to_string())?;
+        stdin.flush().await.map_err(|e| e.to_string())?;
+    }
+
+    let _ = crate::database::add_console_log(
+        &app_handle,
+        &ConsoleLog {
+            id: 0,
+            timestamp: chrono::Utc::now().to_rfc3339(),
+            level: "command".to_string(),
+            source: "server".to_string(),
+            message: format!("> {}", command),
+            raw_line: Some(command.clone()),
+        },
+    );
+
+    Ok(true)
+}
+
+#[tauri::command]
+pub async fn op_player(
+    app_handle: AppHandle,
+    state: State<'_, ServerProcessState>,
+    player_name: String,
+) -> Result<bool, String> {
+    change_player_permission(app_handle, state, player_name, "operator").await
+}
+
+#[tauri::command]
+pub async fn deop_player(
+    app_handle: AppHandle,
+    state: State<'_, ServerProcessState>,
+    player_name: String,
+) -> Result<bool, String> {
+    change_player_permission(app_handle, state, player_name, "member").await
+}
+
+async fn manage_allowlist(
+    app_handle: AppHandle,
+    state: State<'_, ServerProcessState>,
+    subcommand: &str,
+    player_name: String,
+) -> Result<bool, String> {
+    let pid = *state.pid.lock().unwrap();
+    if pid.map(|p| !crate::server::is_process_running_sysinfo(p)).unwrap_or(true) {
+        return Err("El servidor no está en ejecución".to_string());
+    }
+
+    let command = if subcommand == "list" || subcommand == "reload" {
+        format!("allowlist {}", subcommand)
+    } else {
+        let name = player_name.trim();
+        if name.is_empty() {
+            return Err("Nombre de jugador vacío".to_string());
+        }
+        if name.contains('\n') || name.contains('\r') || name.contains(';') || name.contains('&') {
+            return Err("Nombre de jugador no válido".to_string());
+        }
+        format!("allowlist {} {}", subcommand, name)
+    };
+
+    {
+        let mut guard = state.stdin.lock().await;
+        let stdin = guard
+            .as_mut()
+            .ok_or_else(|| "El stdin del servidor no está disponible".to_string())?;
+        stdin.write_all(format!("{}\n", command).as_bytes()).await.map_err(|e| e.to_string())?;
+        stdin.flush().await.map_err(|e| e.to_string())?;
+    }
+
+    let _ = crate::database::add_console_log(
+        &app_handle,
+        &ConsoleLog {
+            id: 0,
+            timestamp: chrono::Utc::now().to_rfc3339(),
+            level: "command".to_string(),
+            source: "server".to_string(),
+            message: format!("> {}", command),
+            raw_line: Some(command.clone()),
+        },
+    );
+
+    Ok(true)
+}
+
+#[tauri::command]
+pub async fn allowlist_add(
+    app_handle: AppHandle,
+    state: State<'_, ServerProcessState>,
+    player_name: String,
+) -> Result<bool, String> {
+    manage_allowlist(app_handle, state, "add", player_name).await
+}
+
+#[tauri::command]
+pub async fn allowlist_remove(
+    app_handle: AppHandle,
+    state: State<'_, ServerProcessState>,
+    player_name: String,
+) -> Result<bool, String> {
+    manage_allowlist(app_handle, state, "remove", player_name).await
+}
+
+#[tauri::command]
+pub async fn allowlist_list(
+    app_handle: AppHandle,
+    state: State<'_, ServerProcessState>,
+) -> Result<Vec<String>, String> {
+    let state_clone = state.clone();
+    manage_allowlist(app_handle, state_clone, "list", String::new()).await?;
+    let lines = state.last_lines.lock().unwrap();
+    let mut players = Vec::new();
+    for line in lines.iter().rev() {
+        let lower = line.to_lowercase();
+        if lower.contains("allowlist") {
+            if let Some(rest) = line.split(':').nth(1) {
+                for name in rest.split(',') {
+                    let name = name.trim();
+                    if !name.is_empty() {
+                        players.push(name.to_string());
+                    }
+                }
+            }
+        }
+    }
+    Ok(players)
+}
+
+#[tauri::command]
+pub async fn allowlist_reload(
+    app_handle: AppHandle,
+    state: State<'_, ServerProcessState>,
+) -> Result<bool, String> {
+    manage_allowlist(app_handle, state, "reload", String::new()).await
+}
+
+#[tauri::command]
+pub async fn blocklist_add(
+    app_handle: AppHandle,
+    player_name: String,
+) -> Result<bool, String> {
+    let name = player_name.trim();
+    if name.is_empty() {
+        return Err("Nombre de jugador vacío".to_string());
+    }
+    if name.contains('\n') || name.contains('\r') {
+        return Err("Nombre no válido".to_string());
+    }
+
+    let config = crate::database::get_server_config(&app_handle).map_err(|e| e.to_string())?;
+    if config.server_path.trim().is_empty() {
+        return Err("Configura la carpeta del servidor".to_string());
+    }
+
+    let server_dir = PathBuf::from(&config.server_path);
+    let blocklist_path = server_dir.join("config").join("blocklist.json");
+
+    let mut blocked: Vec<String> = Vec::new();
+    if blocklist_path.exists() {
+        if let Ok(content) = std::fs::read_to_string(&blocklist_path) {
+            if let Ok(arr) = serde_json::from_str::<Vec<String>>(&content) {
+                blocked = arr;
+            }
+        }
+    }
+
+    if blocked.iter().any(|n| n.eq_ignore_ascii_case(name)) {
+        return Ok(true);
+    }
+    blocked.push(name.to_string());
+
+    if let Some(parent) = blocklist_path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let temp = blocklist_path.with_extension("json.tmp");
+    std::fs::write(&temp, serde_json::to_string_pretty(&blocked).unwrap()).map_err(|e| e.to_string())?;
+    std::fs::rename(&temp, &blocklist_path).map_err(|e| e.to_string())?;
+
+    let _ = crate::database::add_console_log(
+        &app_handle,
+        &ConsoleLog {
+            id: 0,
+            timestamp: chrono::Utc::now().to_rfc3339(),
+            level: "info".to_string(),
+            source: "system".to_string(),
+            message: format!("Jugador añadido a la lista de bloqueo: {}", name),
+            raw_line: Some(name.to_string()),
+        },
+    );
+
+    Ok(true)
+}
+
+#[tauri::command]
+pub async fn blocklist_remove(
+    app_handle: AppHandle,
+    player_name: String,
+) -> Result<bool, String> {
+    let name = player_name.trim();
+    if name.is_empty() {
+        return Err("Nombre de jugador vacío".to_string());
+    }
+
+    let config = crate::database::get_server_config(&app_handle).map_err(|e| e.to_string())?;
+    if config.server_path.trim().is_empty() {
+        return Err("Configura la carpeta del servidor".to_string());
+    }
+
+    let server_dir = PathBuf::from(&config.server_path);
+    let blocklist_path = server_dir.join("config").join("blocklist.json");
+
+    if !blocklist_path.exists() {
+        return Ok(true);
+    }
+
+    let mut blocked: Vec<String> = Vec::new();
+    if let Ok(content) = std::fs::read_to_string(&blocklist_path) {
+        if let Ok(arr) = serde_json::from_str::<Vec<String>>(&content) {
+            blocked = arr;
+        }
+    }
+
+    blocked.retain(|n| !n.eq_ignore_ascii_case(name));
+
+    let temp = blocklist_path.with_extension("json.tmp");
+    std::fs::write(&temp, serde_json::to_string_pretty(&blocked).unwrap()).map_err(|e| e.to_string())?;
+    std::fs::rename(&temp, &blocklist_path).map_err(|e| e.to_string())?;
+
+    Ok(true)
+}
+
+#[tauri::command]
+pub async fn save_hold(
+    app_handle: AppHandle,
+    state: State<'_, ServerProcessState>,
+) -> Result<bool, String> {
+    let pid = *state.pid.lock().unwrap();
+    if pid.map(|p| !crate::server::is_process_running_sysinfo(p)).unwrap_or(true) {
+        return Err("El servidor no está en ejecución".to_string());
+    }
+
+    let command = "save hold";
+    {
+        let mut guard = state.stdin.lock().await;
+        let stdin = guard
+            .as_mut()
+            .ok_or_else(|| "El stdin del servidor no está disponible".to_string())?;
+        stdin.write_all(format!("{}\n", command).as_bytes()).await.map_err(|e| e.to_string())?;
+        stdin.flush().await.map_err(|e| e.to_string())?;
+    }
+
+    let _ = crate::database::add_console_log(
+        &app_handle,
+        &ConsoleLog {
+            id: 0,
+            timestamp: chrono::Utc::now().to_rfc3339(),
+            level: "command".to_string(),
+            source: "server".to_string(),
+            message: format!("> {}", command),
+            raw_line: Some(command.to_string()),
+        },
+    );
+
+    Ok(true)
+}
+
+#[tauri::command]
+pub async fn save_query(
+    app_handle: AppHandle,
+    state: State<'_, ServerProcessState>,
+) -> Result<bool, String> {
+    let pid = *state.pid.lock().unwrap();
+    if pid.map(|p| !crate::server::is_process_running_sysinfo(p)).unwrap_or(true) {
+        return Err("El servidor no está en ejecución".to_string());
+    }
+
+    let mut attempts = 0;
+    let max_attempts = 60;
+
+    while attempts < max_attempts {
+        attempts += 1;
+        tokio::time::sleep(Duration::from_millis(500)).await;
+
+        let lines = state.last_lines.lock().unwrap();
+        for line in lines.iter() {
+            if line.contains("save hold complete") || line.contains("save successful") {
+                drop(lines);
+                let _ = crate::database::add_console_log(
+                    &app_handle,
+                    &ConsoleLog {
+                        id: 0,
+                        timestamp: chrono::Utc::now().to_rfc3339(),
+                        level: "info".to_string(),
+                        source: "server".to_string(),
+                        message: "save query: world guardado correctamente".to_string(),
+                        raw_line: Some("save query complete".to_string()),
+                    },
+                );
+                return Ok(true);
+            }
+        }
+    }
+
+    let _ = crate::database::add_console_log(
+        &app_handle,
+        &ConsoleLog {
+            id: 0,
+            timestamp: chrono::Utc::now().to_rfc3339(),
+            level: "warn".to_string(),
+            source: "server".to_string(),
+            message: "save query: timeout esperando hold completo".to_string(),
+            raw_line: Some("save query timeout".to_string()),
+        },
+    );
+
+    Ok(true)
+}
+
+#[tauri::command]
+pub async fn save_resume(
+    app_handle: AppHandle,
+    state: State<'_, ServerProcessState>,
+) -> Result<bool, String> {
+    let pid = *state.pid.lock().unwrap();
+    if pid.map(|p| !crate::server::is_process_running_sysinfo(p)).unwrap_or(true) {
+        return Err("El servidor no está en ejecución".to_string());
+    }
+
+    let command = "save resume";
+    {
+        let mut guard = state.stdin.lock().await;
+        let stdin = guard
+            .as_mut()
+            .ok_or_else(|| "El stdin del servidor no está disponible".to_string())?;
+        stdin.write_all(format!("{}\n", command).as_bytes()).await.map_err(|e| e.to_string())?;
+        stdin.flush().await.map_err(|e| e.to_string())?;
+    }
+
+    let _ = crate::database::add_console_log(
+        &app_handle,
+        &ConsoleLog {
+            id: 0,
+            timestamp: chrono::Utc::now().to_rfc3339(),
+            level: "command".to_string(),
+            source: "server".to_string(),
+            message: format!("> {}", command),
+            raw_line: Some(command.to_string()),
+        },
+    );
+
+    let _ = crate::database::add_console_log(
+        &app_handle,
+        &ConsoleLog {
+            id: 0,
+            timestamp: chrono::Utc::now().to_rfc3339(),
+            level: "info".to_string(),
+            source: "system".to_string(),
+            message: "save resume ejecutado (puede tardar unos segundos)".to_string(),
+            raw_line: Some(command.to_string()),
+        },
+    );
+
+    Ok(true)
+}
+
+#[tauri::command]
+pub async fn blocklist_list(app_handle: AppHandle) -> Result<Vec<String>, String> {
+    let config = crate::database::get_server_config(&app_handle).map_err(|e| e.to_string())?;
+    if config.server_path.trim().is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let server_dir = PathBuf::from(&config.server_path);
+    let blocklist_path = server_dir.join("config").join("blocklist.json");
+
+    if !blocklist_path.exists() {
+        return Ok(Vec::new());
+    }
+
+    let content = std::fs::read_to_string(&blocklist_path).map_err(|e| e.to_string())?;
+    let blocked: Vec<String> = serde_json::from_str(&content).unwrap_or_default();
+    Ok(blocked)
+}
+
+#[tauri::command]
+pub async fn get_connected_players(
+    state: State<'_, ServerProcessState>,
+) -> Result<Vec<PlayerInfo>, String> {
+    let lines = state.last_lines.lock().unwrap();
+    let mut connected: std::collections::HashMap<String, PlayerInfo> = std::collections::HashMap::new();
+
+    for line in lines.iter() {
+        if let Some(rest) = line.strip_prefix("Player connected: ") {
+            let parts: Vec<&str> = rest.split(',').collect();
+            let name = parts.first().unwrap_or(&"").trim().to_string();
+            let xuid = parts.iter()
+                .find(|p| p.contains("xuid:"))
+                .and_then(|p| p.split("xuid:").nth(1))
+                .map(|v| v.trim().to_string())
+                .filter(|v| !v.is_empty());
+
+            if !name.is_empty() {
+                connected.insert(name.clone(), PlayerInfo {
+                    name,
+                    uuid: None,
+                    xuid,
+                    platform: None,
+                    connected_at: chrono::Utc::now().to_rfc3339(),
+                    ping: None,
+                });
+            }
+        } else if let Some(rest) = line.strip_prefix("Player disconnected: ") {
+            let name = rest.trim().to_string();
+            connected.remove(&name);
+        }
+    }
+
+    Ok(connected.into_values().collect())
+}
+
 fn build_error_hint(status: &ServerStatus) -> Option<String> {
     if status.server_state != "Caído" {
         return None;
@@ -769,6 +1267,7 @@ fn push_recent_line(h: &Handles, line: &str) {
         last_lines.pop_front();
     }
     last_lines.push_back(line.to_string());
+    h.output_seq.fetch_add(1, Ordering::SeqCst);
 }
 
 fn format_uptime(duration: chrono::Duration) -> String {

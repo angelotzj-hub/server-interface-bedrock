@@ -122,6 +122,34 @@ export interface BackupInfo {
   created_at: string;
 }
 
+export interface BackupVerificationResult {
+  exists: boolean;
+  backup_path: string;
+  size_bytes: number;
+  file_count: number;
+  is_complete: boolean;
+  errors: string[];
+}
+
+export interface WorldOperationResult {
+  success: boolean;
+  world_name: string;
+  world_path: string;
+  replaced: boolean;
+  was_running: boolean;
+  backup_path?: string;
+  warnings: string[];
+}
+
+export interface McworldInspection {
+  valid: boolean;
+  suggested_name: string;
+  exists: boolean;
+  level_dat: boolean;
+  file_count: number;
+  error?: string;
+}
+
 export interface ConsoleLog {
   id: number;
   timestamp: string;

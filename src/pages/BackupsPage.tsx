@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { useAppStore } from '../store';
+import type { BackupInfo, BackupVerificationResult } from '../types';
 import {
   Database, Trash2, RotateCcw,
   Search, CheckCircle,
@@ -9,7 +10,10 @@ import {
 import { formatBytes, formatDate, getBackupTypeLabel, getBackupStatusLabel } from '../utils/helpers';
 
 export function BackupsPage() {
-  const { backups, restoreBackup, deleteBackup, verifyBackup, createFullBackup, selectBackupFile, selectDirectory } = useAppStore();
+  const {
+    backups, restoreWorldBackup, deleteBackup, verifyBackup, refreshBackups,
+    scanWorlds, createFullBackup, selectBackupFile, selectDirectory
+  } = useAppStore();
   const [searchQuery, setSearchQuery] = useState('');
   const [typeFilter, setTypeFilter] = useState<'all' | 'world' | 'addons' | 'full' | 'config'>('all');
   const [statusFilter, setStatusFilter] = useState<'all' | 'completed' | 'in_progress' | 'failed' | 'incomplete'>('all');
@@ -17,7 +21,8 @@ export function BackupsPage() {
   const [showDetails, setShowDetails] = useState(false);
   const [creatingBackup, setCreatingBackup] = useState(false);
   const [verifyingBackup, setVerifyingBackup] = useState<string | null>(null);
-  const [verificationResult, setVerificationResult] = useState<any>(null);
+  const [verificationResult, setVerificationResult] = useState<BackupVerificationResult | null>(null);
+  const [restoringBackup, setRestoringBackup] = useState<string | null>(null);
   const [importingBackup, setImportingBackup] = useState(false);
   const [selectingBackupDest, setSelectingBackupDest] = useState(false);
 
@@ -71,13 +76,48 @@ export function BackupsPage() {
 
   const handleVerify = async (backupId: string) => {
     setVerifyingBackup(backupId);
+    setVerificationResult(null);
     try {
       const result = await verifyBackup(backupId);
       setVerificationResult(result);
     } catch (error) {
-      console.error('Verification failed:', error);
+      alert(`No se pudo verificar el backup: ${error}`);
     } finally {
       setVerifyingBackup(null);
+    }
+  };
+
+  const handleRestore = async (backup: BackupInfo) => {
+    setRestoringBackup(backup.id);
+    setVerificationResult(null);
+    try {
+      const verification = await verifyBackup(backup.id);
+      setVerificationResult(verification);
+      setSelectedBackup(backup.id);
+      setShowDetails(true);
+      if (!verification.is_complete) {
+        alert(`No se restaurará "${backup.name}": la validación de integridad falló.\n${verification.errors.join('\n')}`);
+        return;
+      }
+
+      const confirmed = window.confirm(
+        `La estructura del backup se validó (${verification.file_count} archivos, ${formatBytes(verification.size_bytes)}). ` +
+        `La restauración creará primero un backup del mundo actual. Si el servidor está activo, se detendrá y quedará detenido. ` +
+        `¿Restaurar "${backup.name}"?`
+      );
+      if (!confirmed) return;
+
+      const result = await restoreWorldBackup(backup.id);
+      await Promise.all([scanWorlds(), refreshBackups()]);
+      alert(
+        `Mundo restaurado: ${result.world_name}` +
+        (result.backup_path ? `\nBackup previo: ${result.backup_path}` : '') +
+        (result.was_running ? '\nEl servidor quedó detenido; puedes iniciarlo cuando estés listo.' : '')
+      );
+    } catch (error) {
+      alert(`No se pudo restaurar el backup: ${error}`);
+    } finally {
+      setRestoringBackup(null);
     }
   };
 
@@ -90,15 +130,15 @@ export function BackupsPage() {
         </div>
         
         <div style={{ display: 'flex', gap: '12px' }}>
-          <button className="btn btn-primary" onClick={handleCreateFullBackup} disabled={creatingBackup !== null}>
-            <RotateCcw size={18} className={creatingBackup !== null ? 'animate-spin' : ''} />
+          <button className="btn btn-primary" onClick={handleCreateFullBackup} disabled={creatingBackup}>
+            <RotateCcw size={18} className={creatingBackup ? 'animate-spin' : ''} />
             <span>Backup Completo</span>
           </button>
-          <button className="btn btn-secondary" onClick={handleSelectBackupFile} disabled={creatingBackup !== null || importingBackup}>
+          <button className="btn btn-secondary" onClick={handleSelectBackupFile} disabled={creatingBackup || importingBackup}>
             <FileText size={18} />
             <span>Seleccionar Backup</span>
           </button>
-          <button className="btn btn-secondary" onClick={handleSelectBackupDestination} disabled={creatingBackup !== null || selectingBackupDest}>
+          <button className="btn btn-secondary" onClick={handleSelectBackupDestination} disabled={creatingBackup || selectingBackupDest}>
             <Save size={18} />
             <span>Destino Backup</span>
           </button>
@@ -215,14 +255,15 @@ export function BackupsPage() {
                     </td>
                     <td>
                       <div style={{ display: 'flex', gap: '4px' }}>
-                        {backup.status === 'completed' && (
+                        {backup.status === 'completed' && backup.backup_type === 'world' && (
                           <>
                             <button
                               className="btn btn-primary btn-sm btn-icon"
-                              onClick={(e) => { e.stopPropagation(); if (confirm(`¿Restaurar "${backup.name}"? Se hará un backup del estado actual.`)) restoreBackup(backup.id); }}
+                              onClick={(e) => { e.stopPropagation(); handleRestore(backup); }}
+                              disabled={restoringBackup === backup.id}
                               title="Restaurar"
                             >
-                              <RotateCcw size={16} />
+                              <RotateCcw size={16} className={restoringBackup === backup.id ? 'animate-spin' : ''} />
                             </button>
                             <button
                               className="btn btn-secondary btn-sm btn-icon"
@@ -341,6 +382,9 @@ export function BackupsPage() {
                             </ul>
                           </div>
                         )}
+                        <div style={{ marginTop: '12px', color: 'var(--text-muted)', fontSize: '0.75rem' }}>
+                          Validación estructural y de tamaño; no es una verificación criptográfica por hash.
+                        </div>
                       </div>
                     )}
                   </div>

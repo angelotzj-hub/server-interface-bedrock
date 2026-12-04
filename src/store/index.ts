@@ -5,6 +5,7 @@ import type {
   AddonInfo,
   WorldInfo,
   BackupInfo,
+  BackupVerificationResult,
   ConsoleLog,
   ServerStatus,
   PlayitStatus,
@@ -19,6 +20,8 @@ import type {
   MigratedAddon,
   InstalledAddon,
   TrashEntry,
+  WorldOperationResult,
+  McworldInspection,
 } from '../types';
 
 interface AppState {
@@ -85,20 +88,25 @@ interface AppState {
   activeWorld: WorldInfo | null;
   setActiveWorld: (world: WorldInfo | null) => void;
   createWorldBackup: (worldId: string) => Promise<any>;
-  restoreWorldBackup: (backupId: string) => Promise<boolean>;
+  createHoldBackup: (worldId: string) => Promise<BackupInfo>;
+  restoreWorldBackup: (backupId: string) => Promise<WorldOperationResult>;
   deleteWorldBackup: (backupId: string) => Promise<boolean>;
   getWorldDetails: (worldId: string) => Promise<any>;
   openWorldFolder: (worldId: string) => Promise<boolean>;
   scanWorlds: () => Promise<WorldInfo[]>;
+  setWorldActive: (worldId: string, restart?: boolean) => Promise<WorldOperationResult>;
+  importMcworld: (path: string, name: string, mode: string) => Promise<WorldOperationResult>;
+  inspectMcworld: (path: string) => Promise<McworldInspection>;
   
   // Backups
   backups: BackupInfo[];
   setBackups: (backups: BackupInfo[] | ((prev: BackupInfo[]) => BackupInfo[])) => void;
+  refreshBackups: () => Promise<BackupInfo[]>;
   createBackup: (name: string, backupType: string, sourcePath: string) => Promise<any>;
-  restoreBackup: (backupId: string, targetPath?: string) => Promise<boolean>;
+  restoreBackup: (backupId: string, targetPath?: string) => Promise<WorldOperationResult>;
   deleteBackup: (backupId: string) => Promise<boolean>;
   getBackupDetails: (backupId: string) => Promise<any>;
-  verifyBackup: (backupId: string) => Promise<any>;
+  verifyBackup: (backupId: string) => Promise<BackupVerificationResult>;
   createFullBackup: () => Promise<any>;
   
   // Console
@@ -110,9 +118,20 @@ interface AppState {
   searchConsoleLogs: (query: string, limit?: number) => Promise<ConsoleLog[]>;
   getConsoleStats: () => Promise<any>;
   
-  // Players
+  // Players (reales, parseados del log del servidor)
   players: PlayerInfo[];
   setPlayers: (players: PlayerInfo[]) => void;
+  refreshPlayers: () => Promise<void>;
+  kickPlayer: (playerName: string) => Promise<boolean>;
+  opPlayer: (playerName: string) => Promise<boolean>;
+  deopPlayer: (playerName: string) => Promise<boolean>;
+  allowlistAdd: (playerName: string) => Promise<boolean>;
+  allowlistRemove: (playerName: string) => Promise<boolean>;
+  allowlistList: () => Promise<string[]>;
+  allowlistReload: () => Promise<boolean>;
+  blocklistAdd: (playerName: string) => Promise<boolean>;
+  blocklistRemove: (playerName: string) => Promise<boolean>;
+  blocklistList: () => Promise<string[]>;
   
   // UI State
   sidebarOpen: boolean;
@@ -330,8 +349,11 @@ export const useAppStore = create<AppState>()(
       createWorldBackup: async (worldId: string) => {
         return await invokeAction('create_world_backup', { world_id: worldId });
       },
+      createHoldBackup: async (worldId: string) => {
+        return await invokeAction<BackupInfo>('create_hold_backup', { world_id: worldId });
+      },
       restoreWorldBackup: async (backupId: string) => {
-        return await invokeAction<boolean>('restore_world_backup', { backup_id: backupId });
+        return await invokeAction<WorldOperationResult>('restore_world_backup', { backup_id: backupId });
       },
       deleteWorldBackup: async (backupId: string) => {
         return await invokeAction<boolean>('delete_world_backup', { backup_id: backupId });
@@ -345,17 +367,31 @@ export const useAppStore = create<AppState>()(
       scanWorlds: async () => {
         return await invokeAction<WorldInfo[]>('scan_worlds');
       },
+      setWorldActive: async (worldId: string, restart?: boolean) => {
+        return await invokeAction<WorldOperationResult>('set_world_active', { world_id: worldId, restart: restart ?? true });
+      },
+      importMcworld: async (path: string, name: string, mode: string) => {
+        return await invokeAction<WorldOperationResult>('import_mcworld', { path, name, mode });
+      },
+      inspectMcworld: async (path: string) => {
+        return await invokeAction<McworldInspection>('inspect_mcworld', { path });
+      },
       
       // Backups
       backups: [] as BackupInfo[],
       setBackups: (backups: BackupInfo[] | ((prev: BackupInfo[]) => BackupInfo[])) => set((state) => ({ 
         backups: typeof backups === 'function' ? backups(state.backups) : backups 
       })),
+      refreshBackups: async () => {
+        const backups = await invokeAction<BackupInfo[]>('list_backups');
+        set({ backups });
+        return backups;
+      },
       createBackup: async (name: string, backupType: string, sourcePath: string) => {
         return await invokeAction('create_backup', { name, backup_type: backupType, source_path: sourcePath });
       },
       restoreBackup: async (backupId: string, targetPath?: string) => {
-        return await invokeAction<boolean>('restore_backup', { backup_id: backupId, target_path: targetPath });
+        return await invokeAction<WorldOperationResult>('restore_backup', { backup_id: backupId, target_path: targetPath });
       },
       deleteBackup: async (backupId: string) => {
         return await invokeAction<boolean>('delete_backup', { backup_id: backupId });
@@ -364,7 +400,7 @@ export const useAppStore = create<AppState>()(
         return await invokeAction('get_backup_details', { backup_id: backupId });
       },
       verifyBackup: async (backupId: string) => {
-        return await invokeAction('verify_backup', { backup_id: backupId });
+        return await invokeAction<BackupVerificationResult>('verify_backup', { backup_id: backupId });
       },
       createFullBackup: async () => {
         return await invokeAction('create_full_backup');
@@ -392,8 +428,46 @@ export const useAppStore = create<AppState>()(
       },
       
       // Players
-      players: [],
+      players: [] as PlayerInfo[],
       setPlayers: (players) => set({ players }),
+      refreshPlayers: async () => {
+        try {
+          const list = await invokeAction<PlayerInfo[]>('get_connected_players');
+          set({ players: list });
+        } catch (error) {
+          console.error('Failed to refresh players:', error);
+        }
+      },
+      kickPlayer: async (playerName: string) => {
+        return await invokeAction<boolean>('kick_player', { player_name: playerName });
+      },
+      opPlayer: async (playerName: string) => {
+        return await invokeAction<boolean>('op_player', { player_name: playerName });
+      },
+      deopPlayer: async (playerName: string) => {
+        return await invokeAction<boolean>('deop_player', { player_name: playerName });
+      },
+      allowlistAdd: async (playerName: string) => {
+        return await invokeAction<boolean>('allowlist_add', { player_name: playerName });
+      },
+      allowlistRemove: async (playerName: string) => {
+        return await invokeAction<boolean>('allowlist_remove', { player_name: playerName });
+      },
+      allowlistList: async () => {
+        return await invokeAction<string[]>('allowlist_list');
+      },
+      allowlistReload: async () => {
+        return await invokeAction<boolean>('allowlist_reload');
+      },
+      blocklistAdd: async (playerName: string) => {
+        return await invokeAction<boolean>('blocklist_add', { player_name: playerName });
+      },
+      blocklistRemove: async (playerName: string) => {
+        return await invokeAction<boolean>('blocklist_remove', { player_name: playerName });
+      },
+      blocklistList: async () => {
+        return await invokeAction<string[]>('blocklist_list');
+      },
       
       // UI State
       sidebarOpen: true,
