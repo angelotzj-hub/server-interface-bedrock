@@ -171,6 +171,7 @@ export interface ServerStatus {
   version?: string;
   server_state: string;
   exit_code?: number;
+  last_error?: string;
   server_started: boolean;
   process_alive: boolean;
   port_responding: boolean;

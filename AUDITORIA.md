@@ -11,6 +11,7 @@
 - Instalados escaneó y mostró 159 packs reales de la copia aislada.
 - La UI detuvo Bedrock y Playit. La inspección posterior no encontró procesos Bedrock ni Playit huérfanos. Se cerró la Release, se restauró la configuración original y se retiraron el clon y los backups temporales de la prueba.
 - Los clics se automatizaron en el WebView2 local mediante CDP; el harness capturó el texto de confirmación y resultado y aceptó la restauración. La primera espera de un diálogo nativo de backup expiró, pero el backup sí terminó y quedó confirmado como `completed` en la base de datos y en la lista de Backups. No se afirma que esos diálogos se probaran manualmente en escritorio.
+- En una comprobación posterior de arranque, la Release actualizada inició Bedrock desde la UI (PID 41336) y lo detuvo desde la UI con código de salida 0. La ruta observada del ejecutable fue `C:\Users\Usuario\Downloads\bedrock-server-1.26.66.11231\bedrock_server.exe`; el mundo mostrado por la app era `SBI_Restore_Test`. No quedó proceso Bedrock ni instancia de la app de prueba en ejecución. No se tomó una copia/hash del mundo durante esta comprobación, por lo que no se afirma que sus archivos no hayan cambiado.
 
 ## Solo compilado o generado; no equivale a prueba funcional
 
@@ -21,6 +22,8 @@
 - No se probó un conflicto real de puertos. El servidor de prueba declara `transport=nethernet`; el ping RakNet de 19132 se muestra como “No aplica”.
 - `cargo fmt --check` sigue detectando diferencias de formato en distintos módulos Rust; no se aplicó un reformateo global. La compilación muestra advertencias Rust preexistentes y Vite avisa que un import dinámico no puede crear un chunk separado.
 - La validación del backup desde la aplicación es estructural y por tamaño; no implementa un manifiesto criptográfico. SHA-256 se usó como comprobación independiente de esta restauración concreta.
+- El fallo original de inicio se reprodujo antes de la corrección: la protección detectó un servidor externo (PID 42496) y la interfaz no mostró el rechazo. La corrección de captura de errores pasa compilación y build; no se verificó visualmente el mensaje de duplicado después del cambio, porque ese PID ya no estaba activo al probar la Release actualizada. La prueba posterior sí verificó el inicio/parada normal desde la app, pero no el rechazo de una segunda instancia.
+- Verificaciones del cambio de arranque: `cargo check`, `cargo test --lib` (12/12), `npm run build` y `npm run tauri build -- --no-bundle` pasan. El último comando generó la Release con frontend integrado; MSI y NSIS no se regeneraron para este cambio.
 
 ## Artefactos generados
 

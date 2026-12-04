@@ -37,6 +37,7 @@ struct Handles {
     start_time: Arc<Mutex<Option<chrono::DateTime<chrono::Utc>>>>,
     server_state: Arc<Mutex<String>>,
     exit_code: Arc<Mutex<Option<i32>>>,
+    last_error: Arc<Mutex<Option<String>>>,
     server_started: Arc<Mutex<bool>>,
     last_lines: Arc<Mutex<VecDeque<String>>>,
     /// Monotonic counter of lines appended to `last_lines`. Let commands wait
@@ -54,6 +55,7 @@ pub struct ServerProcessState {
     pub start_time: Arc<Mutex<Option<chrono::DateTime<chrono::Utc>>>>,
     pub server_state: Arc<Mutex<String>>,
     pub exit_code: Arc<Mutex<Option<i32>>>,
+    pub last_error: Arc<Mutex<Option<String>>>,
     pub server_started: Arc<Mutex<bool>>,
     pub last_lines: Arc<Mutex<VecDeque<String>>>,
     pub output_seq: Arc<AtomicU64>,
@@ -69,6 +71,7 @@ impl Default for ServerProcessState {
             start_time: Arc::new(Mutex::new(None)),
             server_state: Arc::new(Mutex::new("Detenido".to_string())),
             exit_code: Arc::new(Mutex::new(None)),
+            last_error: Arc::new(Mutex::new(None)),
             server_started: Arc::new(Mutex::new(false)),
             last_lines: Arc::new(Mutex::new(VecDeque::new())),
             output_seq: Arc::new(AtomicU64::new(0)),
@@ -86,6 +89,7 @@ impl ServerProcessState {
             start_time: self.start_time.clone(),
             server_state: self.server_state.clone(),
             exit_code: self.exit_code.clone(),
+            last_error: self.last_error.clone(),
             server_started: self.server_started.clone(),
             last_lines: self.last_lines.clone(),
             output_seq: self.output_seq.clone(),
@@ -124,6 +128,8 @@ pub async fn get_server_status(
     }
 
     status.server_state = state.server_state.lock().unwrap().clone();
+    status.exit_code = *state.exit_code.lock().unwrap();
+    status.last_error = state.last_error.lock().unwrap().clone();
     status.server_started = *state.server_started.lock().unwrap();
     status.last_lines = state.last_lines.lock().unwrap().iter().cloned().collect();
     status.port = *state.port.lock().unwrap();
@@ -163,7 +169,10 @@ pub async fn get_server_status(
     }
 
     status.transport = transport;
-    status.error_hint = build_error_hint(&status);
+    status.error_hint = status
+        .last_error
+        .clone()
+        .or_else(|| build_error_hint(&status));
 
     Ok(status)
 }
@@ -173,17 +182,41 @@ pub async fn start_server(
     app_handle: AppHandle,
     state: State<'_, ServerProcessState>,
 ) -> Result<ServerStatus, String> {
-    let config = get_server_config(&app_handle).map_err(|e| e.to_string())?;
+    {
+        let pid = *state.pid.lock().unwrap();
+        if pid.map(is_process_running_sysinfo).unwrap_or(false) {
+            return get_server_status(app_handle, state).await;
+        }
+    }
+
+    *state.server_state.lock().unwrap() = "Iniciando".to_string();
+    *state.exit_code.lock().unwrap() = None;
+    *state.last_error.lock().unwrap() = None;
+    *state.server_started.lock().unwrap() = false;
+    *state.stop_requested.lock().unwrap() = false;
+    *state.pid.lock().unwrap() = None;
+    *state.start_time.lock().unwrap() = None;
+    *state.port.lock().unwrap() = None;
+    state.last_lines.lock().unwrap().clear();
+    *state.stdin.lock().await = None;
+
+    let config = get_server_config(&app_handle)
+        .map_err(|e| record_start_error(&app_handle, &state, e.to_string()))?;
 
     if config.server_path.trim().is_empty() {
-        return Err("Ruta del servidor no configurada".to_string());
+        return Err(record_start_error(
+            &app_handle,
+            &state,
+            "Ruta del servidor no configurada".to_string(),
+        ));
     }
 
     let server_dir = dunce::simplified(&PathBuf::from(&config.server_path)).to_path_buf();
     if !server_dir.exists() {
-        return Err(format!(
-            "La carpeta del servidor no existe: {}",
-            server_dir.display()
+        return Err(record_start_error(
+            &app_handle,
+            &state,
+            format!("La carpeta del servidor no existe: {}", server_dir.display()),
         ));
     }
 
@@ -191,9 +224,13 @@ pub async fn start_server(
     let executable = dunce::simplified(&executable).to_path_buf();
 
     if !executable.exists() {
-        return Err(format!(
-            "Ejecutable del servidor no encontrado: {}",
-            executable.display()
+        return Err(record_start_error(
+            &app_handle,
+            &state,
+            format!(
+                "Ejecutable del servidor no encontrado: {}",
+                executable.display()
+            ),
         ));
     }
 
@@ -203,21 +240,15 @@ pub async fn start_server(
         .and_then(|p| p.trim().parse::<u16>().ok());
     let level_name = props.get("level-name").cloned().unwrap_or_default();
 
-    // Already running according to our own state?
-    {
-        let pid = *state.pid.lock().unwrap();
-        if let Some(pid) = pid {
-            if is_process_running_sysinfo(pid) {
-                return Err("El servidor ya está en ejecución".to_string());
-            }
-        }
-    }
-
     // Duplicate protection: same executable, even if it was not started by us.
     if let Some(existing_pid) = find_existing_server_process(&server_dir, &executable) {
-        return Err(format!(
-            "Ya hay un proceso del servidor en ejecución (PID {}). No se iniciará una copia duplicada.",
-            existing_pid
+        return Err(record_start_error(
+            &app_handle,
+            &state,
+            format!(
+                "Ya hay un proceso del servidor en ejecución (PID {}). No se iniciará una copia duplicada.",
+                existing_pid
+            ),
         ));
     }
 
@@ -253,14 +284,7 @@ pub async fn start_server(
         );
     }
 
-    // Reset state
-    *state.server_state.lock().unwrap() = "Iniciando".to_string();
-    *state.exit_code.lock().unwrap() = None;
-    *state.server_started.lock().unwrap() = false;
-    *state.stop_requested.lock().unwrap() = false;
     *state.port.lock().unwrap() = server_port;
-    state.last_lines.lock().unwrap().clear();
-    *state.stdin.lock().await = None;
 
     log_to_console(
         &app_handle,
@@ -285,10 +309,8 @@ pub async fn start_server(
     let mut child = match cmd.spawn() {
         Ok(child) => child,
         Err(e) => {
-            *state.server_state.lock().unwrap() = "Caído".to_string();
             let msg = format!("No se pudo iniciar el servidor: {}", e);
-            log_to_console(&app_handle, "system", "error", &msg);
-            return Err(msg);
+            return Err(record_start_error(&app_handle, &state, msg));
         }
     };
 
@@ -379,6 +401,12 @@ pub async fn start_server(
                 "Caído"
             };
             *h.server_state.lock().unwrap() = new_state.to_string();
+            if !was_stopping {
+                *h.last_error.lock().unwrap() = Some(format!(
+                    "El servidor terminó de forma inesperada (código {}). Revisa las últimas líneas del log.",
+                    exit_code
+                ));
+            }
 
             let _ = app.emit(
                 "server-exited",
@@ -395,10 +423,7 @@ pub async fn start_server(
                     &app,
                     "system",
                     "error",
-                    &format!(
-                        "El servidor terminó de forma inesperada (código {}). Revisa las últimas líneas del log.",
-                        exit_code
-                    ),
+                    &h.last_error.lock().unwrap().clone().unwrap_or_default(),
                 );
             }
         });
@@ -424,14 +449,16 @@ pub async fn start_server(
                 let stopping = *h.stop_requested.lock().unwrap();
                 if !stopping {
                     *h.server_state.lock().unwrap() = "Caído".to_string();
+                    let message = format!(
+                        "El servidor no mostró 'Server started.' en {} s. Revisa la consola.",
+                        SERVER_START_TIMEOUT_SECS
+                    );
+                    *h.last_error.lock().unwrap() = Some(message.clone());
                     log_to_console(
                         &app,
                         "system",
                         "error",
-                        &format!(
-                            "El servidor no mostró 'Server started.' en {} s. Revisa la consola.",
-                            SERVER_START_TIMEOUT_SECS
-                        ),
+                        &message,
                     );
                     let _ = app.emit("server-started-timeout", ());
                 }
@@ -510,6 +537,19 @@ pub async fn restart_server(
     let _ = stop_server(app_handle.clone(), state.clone()).await;
     tokio::time::sleep(Duration::from_secs(2)).await;
     start_server(app_handle, state).await
+}
+
+fn record_start_error(
+    app_handle: &AppHandle,
+    state: &ServerProcessState,
+    message: String,
+) -> String {
+    *state.server_state.lock().unwrap() = "Error".to_string();
+    *state.exit_code.lock().unwrap() = None;
+    *state.last_error.lock().unwrap() = Some(message.clone());
+    *state.server_started.lock().unwrap() = false;
+    log_to_console(app_handle, "system", "error", &message);
+    message
 }
 
 #[tauri::command]
@@ -1216,7 +1256,7 @@ pub async fn get_connected_players(
 }
 
 fn build_error_hint(status: &ServerStatus) -> Option<String> {
-    if status.server_state != "Caído" {
+    if status.server_state != "Caído" && status.server_state != "Error" {
         return None;
     }
 

@@ -178,9 +178,30 @@ const invokeAction = async <T,>(command: string, args?: any): Promise<T> => {
   return invoke<T>(command, args);
 };
 
+const reportServerActionError = (
+  action: string,
+  error: unknown,
+  currentStatus: ServerStatus,
+  setServerStatus: (status: ServerStatus) => void,
+  addNotification: AppState['addNotification'],
+) => {
+  const message = error instanceof Error ? error.message : String(error);
+  setServerStatus({
+    ...currentStatus,
+    server_state: 'Error',
+    last_error: message,
+    error_hint: message,
+  });
+  addNotification({
+    type: 'error',
+    title: `Error al ${action} el servidor`,
+    message,
+  });
+};
+
 export const useAppStore = create<AppState>()(
   persist(
-    (set) => ({
+    (set, get) => ({
       // Config
       config: null,
       setConfig: (config) => set({ config }),
@@ -202,19 +223,60 @@ export const useAppStore = create<AppState>()(
       },
       setServerStatus: (status) => set({ serverStatus: status }),
       startServer: async () => {
-        await invokeAction('start_server');
-        const status = await invokeAction<ServerStatus>('get_server_status');
-        set({ serverStatus: status });
+        set((state) => ({
+          serverStatus: {
+            ...state.serverStatus,
+            server_state: 'Iniciando',
+            last_error: undefined,
+            error_hint: undefined,
+          },
+        }));
+        try {
+          await invokeAction('start_server');
+          const status = await invokeAction<ServerStatus>('get_server_status');
+          set({ serverStatus: status });
+        } catch (error) {
+          const current = get();
+          reportServerActionError(
+            'iniciar',
+            error,
+            current.serverStatus,
+            (status) => set({ serverStatus: status }),
+            current.addNotification,
+          );
+        }
       },
       stopServer: async () => {
-        await invokeAction('stop_server');
-        const status = await invokeAction<ServerStatus>('get_server_status');
-        set({ serverStatus: status });
+        try {
+          await invokeAction('stop_server');
+          const status = await invokeAction<ServerStatus>('get_server_status');
+          set({ serverStatus: status });
+        } catch (error) {
+          const current = get();
+          reportServerActionError(
+            'detener',
+            error,
+            current.serverStatus,
+            (status) => set({ serverStatus: status }),
+            current.addNotification,
+          );
+        }
       },
       restartServer: async () => {
-        await invokeAction('restart_server');
-        const status = await invokeAction<ServerStatus>('get_server_status');
-        set({ serverStatus: status });
+        try {
+          await invokeAction('restart_server');
+          const status = await invokeAction<ServerStatus>('get_server_status');
+          set({ serverStatus: status });
+        } catch (error) {
+          const current = get();
+          reportServerActionError(
+            'reiniciar',
+            error,
+            current.serverStatus,
+            (status) => set({ serverStatus: status }),
+            current.addNotification,
+          );
+        }
       },
       
       // Playit

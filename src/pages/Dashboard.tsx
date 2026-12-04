@@ -16,6 +16,7 @@ export function Dashboard() {
   const activeWorld = worlds.find(w => w.is_active);
   const activeAddons = addons.filter(a => a.is_active).length;
   const totalAddons = addons.length;
+  const serverTransitioning = ['Iniciando', 'Deteniéndose'].includes(serverStatus.server_state);
   
   const stats = [
     {
@@ -94,7 +95,7 @@ export function Dashboard() {
             <button
               className={`action-btn ${serverStatus.is_running ? '' : 'primary'}`}
               onClick={startServer}
-              disabled={serverStatus.is_running}
+              disabled={serverStatus.is_running || serverTransitioning}
             >
               <Play size={28} />
               <span>INICIAR SERVIDOR</span>
@@ -189,7 +190,12 @@ export function Dashboard() {
                   {serverStatus.error_hint}
                 </p>
               )}
-              {serverStatus.server_state === 'Caído' && serverStatus.last_lines.length > 0 && (
+              {Number.isInteger(serverStatus.exit_code) && (
+                <p style={{ marginTop: '12px', fontSize: '0.875rem' }}>
+                  Código de salida: {serverStatus.exit_code}
+                </p>
+              )}
+              {(serverStatus.server_state === 'Caído' || serverStatus.server_state === 'Error') && serverStatus.last_lines.length > 0 && (
                 <pre style={{ marginTop: '12px', maxHeight: '180px', overflow: 'auto', fontSize: '0.7rem', background: 'var(--color-primary)', padding: '8px', borderRadius: '6px', whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>
                   {serverStatus.last_lines.slice(-30).join('\n')}
                 </pre>
