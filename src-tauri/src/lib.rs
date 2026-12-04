@@ -1,0 +1,156 @@
+// Prevents additional console window on Windows in release, DO NOT REMOVE!!
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod addons;
+mod backups;
+mod commands;
+mod config;
+mod console;
+mod curseforge;
+mod database;
+mod models;
+mod playit;
+mod server;
+mod utils;
+mod worlds;
+
+use commands::*;
+use database::*;
+use tauri::Manager;
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    tauri::Builder::default()
+        .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_fs::init())
+        .plugin(tauri_plugin_shell::init())
+        .plugin(tauri_plugin_process::init())
+        .plugin(tauri_plugin_os::init())
+        .manage(server::ServerProcessState::default())
+        .manage(playit::PlayitProcessState::default())
+        .setup(|app| {
+            // Initialize database
+            if let Err(e) = init_database(app.handle()) {
+                eprintln!("Failed to initialize database: {}", e);
+            }
+
+            // Ensure directories exist
+            if let Err(e) = crate::utils::ensure_dirs() {
+                eprintln!("Failed to create directories: {}", e);
+            }
+
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            // System commands
+            greet,
+            get_app_version,
+            get_system_info,
+            // Server commands
+            server::get_server_status,
+            server::start_server,
+            server::stop_server,
+            server::restart_server,
+            server::detect_server_installation,
+            server::validate_server_path,
+            // Addon commands
+            addons::list_addons,
+            addons::install_addon,
+            addons::uninstall_addon,
+            addons::activate_addon,
+            addons::deactivate_addon,
+            addons::analyze_addon,
+            addons::import_addon_files,
+            addons::get_addon_details,
+            addons::check_dependencies,
+            addons::scan_addons_directory,
+            addons::create_pack_test_environment,
+            addons::cleanup_pack_test_environment,
+            addons::get_pack_test_status,
+            addons::run_addon_migration,
+            addons::preview_addon_migration,
+            // Playit commands
+            playit::get_playit_status,
+            playit::start_playit,
+            playit::stop_playit,
+            playit::detect_playit,
+            playit::get_tunnel_info,
+            // World commands
+            worlds::list_worlds,
+            worlds::get_active_world,
+            worlds::create_world_backup,
+            worlds::restore_world_backup,
+            worlds::delete_world_backup,
+            worlds::get_world_details,
+            worlds::open_world_folder,
+            worlds::scan_worlds,
+            // Backup commands
+            backups::list_backups,
+            backups::create_backup,
+            backups::restore_backup,
+            backups::delete_backup,
+            backups::get_backup_details,
+            backups::verify_backup,
+            backups::create_full_backup,
+            // Console commands
+            console::get_console_logs,
+            console::send_command,
+            console::clear_console,
+            console::search_console_logs,
+            console::get_console_stats,
+            // CurseForge commands
+            curseforge::curseforge_get_categories,
+            curseforge::curseforge_search_mods,
+            curseforge::curseforge_get_mod,
+            curseforge::curseforge_download_mod,
+            // Config commands
+            get_config,
+            set_config,
+            select_server_directory,
+            select_file,
+            select_directory,
+            select_server_executable,
+            select_server_properties,
+            select_playit_executable,
+            select_backup_file,
+            select_mcworld_file,
+            select_world_directory,
+            update_server_config_cmd,
+            update_playit_config_cmd,
+            get_addons_directory,
+            get_migration_backup_dir,
+            get_desktop_path,
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running tauri application");
+}
+
+// Basic commands
+#[tauri::command]
+fn greet(name: &str) -> String {
+    format!("Hello, {}! Welcome to SERVER BEDROCK INTERFACE!", name)
+}
+
+#[tauri::command]
+fn get_app_version() -> String {
+    env!("CARGO_PKG_VERSION").to_string()
+}
+
+#[tauri::command]
+fn get_system_info() -> SystemInfo {
+    SystemInfo {
+        os: std::env::consts::OS.to_string(),
+        arch: std::env::consts::ARCH.to_string(),
+        local_app_data: std::env::var("LOCALAPPDATA").unwrap_or_default(),
+        app_data: std::env::var("APPDATA").unwrap_or_default(),
+    }
+}
+
+#[derive(serde::Serialize)]
+struct SystemInfo {
+    os: String,
+    arch: String,
+    local_app_data: String,
+    app_data: String,
+}
