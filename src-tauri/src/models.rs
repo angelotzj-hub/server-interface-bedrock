@@ -45,31 +45,125 @@ pub struct AddonInfo {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AddonManifest {
     pub header: ManifestHeader,
+    #[serde(default)]
     pub modules: Vec<ManifestModule>,
+    #[serde(default)]
     pub dependencies: Vec<ManifestDependency>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ManifestHeader {
+    #[serde(default)]
     pub name: String,
+    #[serde(default)]
     pub description: Option<String>,
+    #[serde(default)]
     pub uuid: String,
+    #[serde(default, deserialize_with = "deserialize_flexible_version")]
     pub version: Vec<u32>,
+    #[serde(
+        default,
+        deserialize_with = "deserialize_optional_flexible_version"
+    )]
     pub min_engine_version: Option<Vec<u32>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ManifestModule {
+    #[serde(rename = "type", default)]
     pub r#type: String, // "data", "resources", "script", "skin_pack", "persona"
+    #[serde(default)]
     pub uuid: String,
+    #[serde(default, deserialize_with = "deserialize_flexible_version")]
     pub version: Vec<u32>,
+    #[serde(default)]
     pub description: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ManifestDependency {
+    #[serde(default)]
     pub uuid: String,
+    #[serde(default, deserialize_with = "deserialize_flexible_version")]
     pub version: Vec<u32>,
+    #[serde(default, rename = "module_name")]
+    pub module_name: Option<String>,
+}
+
+fn deserialize_flexible_version<'de, D>(deserializer: D) -> Result<Vec<u32>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    use serde::Deserialize;
+    let value = serde_json::Value::deserialize(deserializer)?;
+    match value {
+        serde_json::Value::Array(items) => Ok(items
+            .iter()
+            .filter_map(|v| v.as_u64().map(|n| n as u32))
+            .collect()),
+        serde_json::Value::String(text) => Ok(text
+            .split('.')
+            .filter_map(|p| p.trim().parse::<u32>().ok())
+            .collect()),
+        _ => Ok(Vec::new()),
+    }
+}
+
+fn deserialize_optional_flexible_version<'de, D>(
+    deserializer: D,
+) -> Result<Option<Vec<u32>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    use serde::Deserialize;
+    let value = Option::<serde_json::Value>::deserialize(deserializer)?;
+    match value {
+        None | Some(serde_json::Value::Null) => Ok(None),
+        Some(serde_json::Value::Array(items)) => Ok(Some(
+            items
+                .iter()
+                .filter_map(|v| v.as_u64().map(|n| n as u32))
+                .collect(),
+        )),
+        Some(serde_json::Value::String(text)) => Ok(Some(
+            text.split('.')
+                .filter_map(|p| p.trim().parse::<u32>().ok())
+                .collect(),
+        )),
+        Some(_) => Ok(None),
+    }
+}
+
+/// A pack found on disk under behavior_packs / resource_packs / development_*.
+/// This is what the "Instalados" tab shows, including packs the app did not install.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct InstalledAddon {
+    pub uuid: String,
+    pub name: String,
+    pub version: String,
+    pub addon_type: String,
+    pub folder_path: String,
+    pub folder_name: String,
+    pub icon_path: Option<String>,
+    pub active_worlds: Vec<String>,
+    pub active_in_current: bool,
+    pub installed: bool,
+    pub broken: bool,
+    pub problem: Option<String>,
+    pub duplicate_uuid: bool,
+    pub dependencies: Vec<String>,
+    pub min_engine_version: Option<String>,
+    pub has_scripts: bool,
+    pub warnings: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TrashEntry {
+    pub path: String,
+    pub name: String,
+    pub uuid: String,
+    pub original_path: String,
+    pub deleted_at: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

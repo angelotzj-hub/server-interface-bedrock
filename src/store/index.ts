@@ -17,6 +17,8 @@ import type {
   MigrationConfig,
   MigrationResult,
   MigratedAddon,
+  InstalledAddon,
+  TrashEntry,
 } from '../types';
 
 interface AppState {
@@ -52,6 +54,14 @@ interface AppState {
   importAddonFiles: (filePaths: string[]) => Promise<any[]>;
   checkDependencies: (addonId: string) => Promise<any>;
   scanAddonsDirectory: () => Promise<AddonInfo[]>;
+
+  // Addons realmente instalados en disco (incluye los que no instaló la app)
+  installedAddons: InstalledAddon[];
+  setInstalledAddons: (addons: InstalledAddon[]) => void;
+  listInstalledAddons: () => Promise<InstalledAddon[]>;
+  setAddonActive: (uuid: string, addonType: string, active: boolean, worldName?: string) => Promise<boolean>;
+  listAddonTrash: () => Promise<TrashEntry[]>;
+  restoreAddonTrash: (trashPath: string) => Promise<boolean>;
   
   // CurseForge
   curseforgeCategories: CurseForgeCategory[];
@@ -122,6 +132,7 @@ interface AppState {
   // Settings
   selectServerDirectory: () => Promise<string | null>;
   selectFile: (filterName?: string, filterExtensions?: string, title?: string) => Promise<string | null>;
+  selectAddonFiles: () => Promise<string[]>;
   selectDirectory: (title?: string) => Promise<string | null>;
   selectServerExecutable: () => Promise<string | null>;
   selectServerProperties: () => Promise<string | null>;
@@ -248,6 +259,27 @@ export const useAppStore = create<AppState>()(
       },
       scanAddonsDirectory: async () => {
         return await invokeAction<AddonInfo[]>('scan_addons_directory');
+      },
+      installedAddons: [] as InstalledAddon[],
+      setInstalledAddons: (installedAddons: InstalledAddon[]) => set({ installedAddons }),
+      listInstalledAddons: async () => {
+        const list = await invokeAction<InstalledAddon[]>('list_installed_addons');
+        set({ installedAddons: list });
+        return list;
+      },
+      setAddonActive: async (uuid: string, addonType: string, active: boolean, worldName?: string) => {
+        return await invokeAction<boolean>('set_addon_active_cmd', {
+          uuid,
+          addon_type: addonType,
+          active,
+          world_name: worldName ?? null,
+        });
+      },
+      listAddonTrash: async () => {
+        return await invokeAction<TrashEntry[]>('list_addon_trash_cmd');
+      },
+      restoreAddonTrash: async (trashPath: string) => {
+        return await invokeAction<boolean>('restore_addon_trash_cmd', { trash_path: trashPath });
       },
       
       // CurseForge
@@ -393,6 +425,9 @@ export const useAppStore = create<AppState>()(
       },
       selectFile: async (filterName?: string, filterExtensions?: string, title?: string) => {
         return await invokeAction<string | null>('select_file', { filter_name: filterName, filter_extensions: filterExtensions, title });
+      },
+      selectAddonFiles: async () => {
+        return await invokeAction<string[]>('select_addon_files');
       },
       selectDirectory: async (title?: string) => {
         return await invokeAction<string | null>('select_directory', { title });

@@ -40,6 +40,34 @@ export interface AddonInfo {
   updated_at: string;
 }
 
+export interface InstalledAddon {
+  uuid: string;
+  name: string;
+  version: string;
+  addon_type: 'behavior_pack' | 'resource_pack' | 'both' | 'unknown';
+  folder_path: string;
+  folder_name: string;
+  icon_path?: string;
+  active_worlds: string[];
+  active_in_current: boolean;
+  installed: boolean;
+  broken: boolean;
+  problem?: string;
+  duplicate_uuid: boolean;
+  dependencies: string[];
+  min_engine_version?: string;
+  has_scripts: boolean;
+  warnings: string[];
+}
+
+export interface TrashEntry {
+  path: string;
+  name: string;
+  uuid: string;
+  original_path: string;
+  deleted_at: string;
+}
+
 export interface AddonManifest {
   header: ManifestHeader;
   modules: ManifestModule[];
@@ -64,6 +92,7 @@ export interface ManifestModule {
 export interface ManifestDependency {
   uuid: string;
   version: number[];
+  module_name?: string;
 }
 
 export interface WorldInfo {

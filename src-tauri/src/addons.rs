@@ -1,11 +1,115 @@
 use crate::database::{add_addon, delete_addon, get_all_addons, update_addon};
-use crate::models::{AddonInfo, ImportResult, MigratedAddon};
-use crate::utils::{analyze_addon_directory, get_cache_dir, import_addon_file};
-use anyhow::{Context, Result};
+use crate::models::{AddonInfo, ImportResult, InstalledAddon, MigratedAddon, TrashEntry};
+use crate::utils::{
+    backup_addon_state, current_world_name, install_addon_archive, list_addon_trash,
+    move_addon_to_trash, restore_addon_from_trash, scan_installed_addons,
+    set_installed_addon_active,
+};
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
-use tauri::{AppHandle, Emitter};
+use std::path::{Path, PathBuf};
+use tauri::{AppHandle, Emitter, Manager};
 use uuid::Uuid;
+
+fn server_dir(app_handle: &AppHandle) -> Result<PathBuf, String> {
+    let config = crate::database::get_server_config(app_handle).map_err(|e| e.to_string())?;
+    if config.server_path.trim().is_empty() {
+        return Err("Configura la carpeta del servidor en Configuración".to_string());
+    }
+    let dir = PathBuf::from(&config.server_path);
+    if !dir.exists() {
+        return Err(format!(
+            "La carpeta del servidor no existe: {}",
+            dir.display()
+        ));
+    }
+    Ok(dir)
+}
+
+fn world_names(server_dir: &Path) -> Vec<String> {
+    let mut names = Vec::new();
+    if let Ok(entries) = std::fs::read_dir(server_dir.join("worlds")) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() && path.join("level.dat").exists() {
+                names.push(entry.file_name().to_string_lossy().to_string());
+            }
+        }
+    }
+    names
+}
+
+fn sync_addon_record(app_handle: &AppHandle, addon: &AddonInfo) -> Result<AddonInfo, String> {
+    let existing = get_all_addons(app_handle)
+        .map_err(|e| e.to_string())?
+        .into_iter()
+        .find(|a| a.uuid == addon.uuid);
+
+    if let Some(mut current) = existing {
+        current.name = addon.name.clone();
+        current.version = addon.version.clone();
+        current.addon_type = addon.addon_type.clone();
+        current.file_path = addon.file_path.clone();
+        current.original_path = addon.original_path.clone();
+        current.is_active = addon.is_active;
+        current.dependencies = addon.dependencies.clone();
+        current.min_engine_version = addon.min_engine_version.clone();
+        current.manifest_json = addon.manifest_json.clone();
+        current.updated_at = chrono::Utc::now().to_rfc3339();
+        update_addon(app_handle, &current).map_err(|e| e.to_string())?;
+        Ok(current)
+    } else {
+        add_addon(app_handle, addon).map_err(|e| e.to_string())?;
+        Ok(addon.clone())
+    }
+}
+
+fn aggregate(results: Vec<ImportResult>) -> ImportResult {
+    let mut warnings = Vec::new();
+    let mut addon = None;
+    let mut error = None;
+    let mut any = false;
+
+    for result in results {
+        any |= result.success;
+        warnings.extend(result.warnings);
+        if addon.is_none() {
+            addon = result.addon;
+        }
+        if !result.success && error.is_none() {
+            error = result.error;
+        }
+    }
+
+    ImportResult {
+        success: any,
+        addon,
+        error: if any {
+            None
+        } else {
+            error.or_else(|| Some("No se instaló ningún pack válido".to_string()))
+        },
+        warnings,
+    }
+}
+
+fn installed_to_addon(item: &InstalledAddon) -> AddonInfo {
+    AddonInfo {
+        id: item.uuid.clone(),
+        name: item.name.clone(),
+        version: item.version.clone(),
+        uuid: item.uuid.clone(),
+        addon_type: item.addon_type.clone(),
+        file_path: item.folder_path.clone(),
+        original_path: None,
+        is_active: item.active_in_current,
+        dependencies: item.dependencies.clone(),
+        min_engine_version: item.min_engine_version.clone(),
+        source: Some("scan".to_string()),
+        manifest_json: serde_json::json!({}),
+        created_at: chrono::Utc::now().to_rfc3339(),
+        updated_at: chrono::Utc::now().to_rfc3339(),
+    }
+}
 
 #[tauri::command]
 pub async fn list_addons(app_handle: AppHandle) -> Result<Vec<AddonInfo>, String> {
@@ -17,20 +121,57 @@ pub async fn install_addon(
     app_handle: AppHandle,
     file_path: String,
 ) -> Result<ImportResult, String> {
-    let path = PathBuf::from(&file_path);
-    let addons_dir = get_addons_directory(&app_handle)?;
+    let dir = server_dir(&app_handle)?;
+    let results =
+        install_addon_archive(Path::new(&file_path), &dir).map_err(|e| e.to_string())?;
 
-    let result = import_addon_file(&path, &addons_dir).map_err(|e| e.to_string())?;
-
-    if result.success {
+    for result in &results {
         if let Some(addon) = &result.addon {
-            add_addon(&app_handle, addon).map_err(|e| e.to_string())?;
-
-            let _ = app_handle.emit("addon-installed", addon.clone());
+            let saved = sync_addon_record(&app_handle, addon)?;
+            let _ = app_handle.emit("addon-installed", saved);
         }
     }
 
-    Ok(result)
+    let mut aggregated = aggregate(results);
+    if let Some(saved) = aggregated
+        .addon
+        .as_ref()
+        .and_then(|a| get_all_addons(&app_handle).ok()?.into_iter().find(|x| x.uuid == a.uuid))
+    {
+        aggregated.addon = Some(saved);
+    }
+    Ok(aggregated)
+}
+
+#[tauri::command]
+pub async fn import_addon_files(
+    app_handle: AppHandle,
+    file_paths: Vec<String>,
+) -> Result<Vec<ImportResult>, String> {
+    let dir = server_dir(&app_handle)?;
+    let mut results = Vec::new();
+
+    for file_path in file_paths {
+        match install_addon_archive(Path::new(&file_path), &dir) {
+            Ok(file_results) => {
+                for result in &file_results {
+                    if let Some(addon) = &result.addon {
+                        let saved = sync_addon_record(&app_handle, addon)?;
+                        let _ = app_handle.emit("addon-installed", saved);
+                    }
+                }
+                results.extend(file_results);
+            }
+            Err(e) => results.push(ImportResult {
+                success: false,
+                addon: None,
+                error: Some(format!("{}: {}", file_path, e)),
+                warnings: Vec::new(),
+            }),
+        }
+    }
+
+    Ok(results)
 }
 
 #[tauri::command]
@@ -39,80 +180,103 @@ pub async fn uninstall_addon(
     addon_id: String,
     create_backup: bool,
 ) -> Result<bool, String> {
-    let addons = get_all_addons(&app_handle).map_err(|e| e.to_string())?;
-    let addon = addons.iter().find(|a| a.id == addon_id);
+    let dir = server_dir(&app_handle)?;
+    let db_addons = get_all_addons(&app_handle).map_err(|e| e.to_string())?;
 
-    if let Some(addon) = addon {
-        if create_backup {
-            // Create backup before deleting
-            let backup_dir = crate::utils::get_backups_dir();
-            let timestamp = chrono::Utc::now().format("%Y%m%d_%H%M%S");
-            let backup_path = backup_dir.join(format!("addon_{}_{}", addon.name, timestamp));
+    let db_match = db_addons
+        .iter()
+        .find(|a| a.id == addon_id || a.uuid == addon_id || a.file_path == addon_id)
+        .cloned();
 
-            if let Err(e) =
-                crate::utils::copy_dir_all(&PathBuf::from(&addon.file_path), &backup_path)
-            {
-                log::warn!("Failed to create backup: {}", e);
-            } else {
-                let _ = crate::database::add_backup(&app_handle, &crate::models::BackupInfo {
-                    id: Uuid::new_v4().to_string(),
-                    name: format!("addon_{}_{}", addon.name, timestamp),
-                    backup_type: "addons".to_string(),
-                    source_path: addon.file_path.clone(),
-                    backup_path: backup_path.to_string_lossy().to_string(),
-                    size_bytes: crate::utils::calculate_dir_size(&PathBuf::from(&addon.file_path)).unwrap_or(0),
-                    status: "completed".to_string(),
-                    metadata: serde_json::json!({"addon_id": addon.id, "addon_name": addon.name}),
-                    created_at: chrono::Utc::now().to_rfc3339(),
-                }).map_err(|e| e.to_string());
+    let target_uuid = db_match
+        .as_ref()
+        .map(|a| a.uuid.clone())
+        .filter(|u| !u.is_empty())
+        .unwrap_or_else(|| addon_id.clone());
+
+    let installed = scan_installed_addons(&dir);
+    let mut targets: Vec<InstalledAddon> = installed
+        .iter()
+        .filter(|a| {
+            (!target_uuid.is_empty() && a.uuid == target_uuid)
+                || a.folder_path == addon_id
+                || a.uuid == addon_id
+        })
+        .cloned()
+        .collect();
+
+    if targets.is_empty() {
+        if let Some(addon) = &db_match {
+            targets.push(InstalledAddon {
+                uuid: addon.uuid.clone(),
+                name: addon.name.clone(),
+                version: addon.version.clone(),
+                addon_type: addon.addon_type.clone(),
+                folder_path: addon.file_path.clone(),
+                folder_name: String::new(),
+                icon_path: None,
+                active_worlds: Vec::new(),
+                active_in_current: false,
+                installed: Path::new(&addon.file_path).exists(),
+                broken: false,
+                problem: None,
+                duplicate_uuid: false,
+                dependencies: addon.dependencies.clone(),
+                min_engine_version: addon.min_engine_version.clone(),
+                has_scripts: false,
+                warnings: Vec::new(),
+            });
+        }
+    }
+
+    if targets.is_empty() {
+        return Err("Addon no encontrado".to_string());
+    }
+
+    if create_backup {
+        if let Some(world) = current_world_name(&dir) {
+            if let Err(e) = backup_addon_state(&dir, &world) {
+                log::warn!("No se pudo respaldar el mundo antes de desinstalar: {}", e);
             }
         }
-
-        // Deactivate if active
-        if addon.is_active {
-            deactivate_addon_internal(&app_handle, &addon_id).await?;
-        }
-
-        // Delete files
-        let addon_path = PathBuf::from(&addon.file_path);
-        if addon_path.exists() {
-            std::fs::remove_dir_all(&addon_path).map_err(|e| e.to_string())?;
-        }
-
-        // Remove from database
-        delete_addon(&app_handle, &addon_id).map_err(|e| e.to_string())?;
-
-        let _ = app_handle.emit("addon-uninstalled", addon_id.clone());
-
-        Ok(true)
-    } else {
-        Err("Addon not found".to_string())
     }
+
+    // Remove it from every world, not just the current one.
+    for world in world_names(&dir) {
+        for target in &targets {
+            let _ = set_installed_addon_active(
+                &dir,
+                &target.uuid,
+                &target.addon_type,
+                false,
+                Some(&world),
+            );
+        }
+    }
+
+    let mut moved = 0;
+    for target in &targets {
+        if !target.folder_path.is_empty() && Path::new(&target.folder_path).exists() {
+            move_addon_to_trash(Path::new(&target.folder_path), &target.uuid)
+                .map_err(|e| e.to_string())?;
+            moved += 1;
+        }
+    }
+
+    for addon in db_addons
+        .iter()
+        .filter(|a| a.id == addon_id || (!target_uuid.is_empty() && a.uuid == target_uuid))
+    {
+        let _ = delete_addon(&app_handle, &addon.id);
+    }
+
+    let _ = app_handle.emit("addon-uninstalled", target_uuid.clone());
+    Ok(moved > 0)
 }
 
 #[tauri::command]
 pub async fn activate_addon(app_handle: AppHandle, addon_id: String) -> Result<AddonInfo, String> {
-    deactivate_addon_internal(&app_handle, &addon_id).await?;
-
-    let mut addons = get_all_addons(&app_handle).map_err(|e| e.to_string())?;
-    let addon = addons.iter_mut().find(|a| a.id == addon_id);
-
-    if let Some(addon) = addon {
-        addon.is_active = true;
-        addon.updated_at = chrono::Utc::now().to_rfc3339();
-        update_addon(&app_handle, addon).map_err(|e| e.to_string())?;
-
-        // Update world packs JSON files
-        update_world_packs(&app_handle, addon, true)
-            .await
-            .map_err(|e| e.to_string())?;
-
-        let _ = app_handle.emit("addon-activated", addon.clone());
-
-        Ok(addon.clone())
-    } else {
-        Err("Addon not found".to_string())
-    }
+    set_addon_active_internal(&app_handle, &addon_id, true).await
 }
 
 #[tauri::command]
@@ -120,152 +284,177 @@ pub async fn deactivate_addon(
     app_handle: AppHandle,
     addon_id: String,
 ) -> Result<AddonInfo, String> {
-    deactivate_addon_internal(&app_handle, &addon_id).await
+    set_addon_active_internal(&app_handle, &addon_id, false).await
 }
 
-async fn deactivate_addon_internal(
+async fn set_addon_active_internal(
     app_handle: &AppHandle,
     addon_id: &str,
+    active: bool,
 ) -> Result<AddonInfo, String> {
-    let mut addons = get_all_addons(app_handle).map_err(|e| e.to_string())?;
-    let addon = addons.iter_mut().find(|a| a.id == addon_id);
+    let dir = server_dir(app_handle)?;
+    let db_addons = get_all_addons(app_handle).map_err(|e| e.to_string())?;
+    let db_match = db_addons
+        .iter()
+        .find(|a| a.id == addon_id || a.uuid == addon_id || a.file_path == addon_id)
+        .cloned();
 
-    if let Some(addon) = addon {
-        addon.is_active = false;
-        addon.updated_at = chrono::Utc::now().to_rfc3339();
-        update_addon(app_handle, addon).map_err(|e| e.to_string())?;
-
-        // Update world packs JSON files
-        update_world_packs(app_handle, addon, false)
-            .await
-            .map_err(|e| e.to_string())?;
-
-        let _ = app_handle.emit("addon-deactivated", addon.clone());
-
-        Ok(addon.clone())
+    let target = if let Some(addon) = &db_match {
+        installed_to_addon(&InstalledAddon {
+            uuid: addon.uuid.clone(),
+            name: addon.name.clone(),
+            version: addon.version.clone(),
+            addon_type: addon.addon_type.clone(),
+            folder_path: addon.file_path.clone(),
+            folder_name: String::new(),
+            icon_path: None,
+            active_worlds: Vec::new(),
+            active_in_current: active,
+            installed: true,
+            broken: false,
+            problem: None,
+            duplicate_uuid: false,
+            dependencies: addon.dependencies.clone(),
+            min_engine_version: addon.min_engine_version.clone(),
+            has_scripts: false,
+            warnings: Vec::new(),
+        })
     } else {
-        Err("Addon not found".to_string())
-    }
-}
-
-async fn update_world_packs(
-    app_handle: &AppHandle,
-    addon: &AddonInfo,
-    activate: bool,
-) -> Result<()> {
-    let config = crate::database::get_server_config(app_handle)?;
-
-    if config.server_path.is_empty() {
-        return Ok(());
-    }
-
-    let server_dir = PathBuf::from(&config.server_path);
-    let worlds_dir = server_dir.join("worlds");
-
-    if !worlds_dir.exists() {
-        return Ok(());
-    }
-
-    // Get active world
-    let worlds = crate::database::get_all_worlds(app_handle)?;
-    let active_world = worlds.iter().find(|w| w.is_active);
-
-    if let Some(world) = active_world {
-        let world_dir = PathBuf::from(&world.path);
-
-        // Update behavior packs
-        if addon.addon_type == "behavior_pack" || addon.addon_type == "both" {
-            update_pack_json(
-                &world_dir.join("world_behavior_packs.json"),
-                &addon.uuid,
-                &addon.version,
-                activate,
-            )?;
-        }
-
-        // Update resource packs
-        if addon.addon_type == "resource_pack" || addon.addon_type == "both" {
-            update_pack_json(
-                &world_dir.join("world_resource_packs.json"),
-                &addon.uuid,
-                &addon.version,
-                activate,
-            )?;
-        }
-    }
-
-    Ok(())
-}
-
-fn update_pack_json(
-    pack_json_path: &PathBuf,
-    pack_uuid: &str,
-    pack_version: &str,
-    activate: bool,
-) -> Result<()> {
-    let mut packs: Vec<serde_json::Value> = if pack_json_path.exists() {
-        let content = std::fs::read_to_string(pack_json_path)?;
-        serde_json::from_str(&content).unwrap_or_default()
-    } else {
-        Vec::new()
+        scan_installed_addons(&dir)
+            .into_iter()
+            .find(|a| a.uuid == addon_id || a.folder_path == addon_id)
+            .map(|i| installed_to_addon(&i))
+            .ok_or_else(|| "Addon no encontrado".to_string())?
     };
 
-    if activate {
-        // Check if already exists
-        if !packs.iter().any(|p| p["pack_id"] == pack_uuid) {
-            packs.push(serde_json::json!({
-                "pack_id": pack_uuid,
-                "version": pack_version.split('.').map(|v| v.parse::<u32>().unwrap_or(0)).collect::<Vec<_>>()
-            }));
-        }
+    set_installed_addon_active(&dir, &target.uuid, &target.addon_type, active, None)
+        .map_err(|e| e.to_string())?;
+
+    let mut updated = target;
+    updated.is_active = active;
+    let saved = sync_addon_record(app_handle, &updated)?;
+
+    let event = if active {
+        "addon-activated"
     } else {
-        // Remove the pack
-        packs.retain(|p| p["pack_id"] != pack_uuid);
-    }
+        "addon-deactivated"
+    };
+    let _ = app_handle.emit(event, saved.clone());
 
-    // Write atomically
-    let temp_path = pack_json_path.with_extension("json.tmp");
-    std::fs::write(&temp_path, serde_json::to_string_pretty(&packs)?)?;
-    std::fs::rename(&temp_path, pack_json_path)?;
+    Ok(saved)
+}
 
-    Ok(())
+#[tauri::command]
+pub async fn list_installed_addons(app_handle: AppHandle) -> Result<Vec<InstalledAddon>, String> {
+    let dir = server_dir(&app_handle)?;
+    // Allow the webview to display pack_icon.png files from the server folder.
+    let _ = app_handle.asset_protocol_scope().allow_directory(&dir, true);
+    Ok(scan_installed_addons(&dir))
+}
+
+#[tauri::command]
+pub async fn set_addon_active_cmd(
+    app_handle: AppHandle,
+    uuid: String,
+    addon_type: String,
+    active: bool,
+    world_name: Option<String>,
+) -> Result<bool, String> {
+    let dir = server_dir(&app_handle)?;
+    set_installed_addon_active(&dir, &uuid, &addon_type, active, world_name.as_deref())
+        .map_err(|e| e.to_string())?;
+    let _ = app_handle.emit(
+        if active {
+            "addon-activated"
+        } else {
+            "addon-deactivated"
+        },
+        uuid,
+    );
+    Ok(true)
+}
+
+#[tauri::command]
+pub async fn list_addon_trash_cmd(_app_handle: AppHandle) -> Result<Vec<TrashEntry>, String> {
+    Ok(list_addon_trash())
+}
+
+#[tauri::command]
+pub async fn restore_addon_trash_cmd(
+    app_handle: AppHandle,
+    trash_path: String,
+) -> Result<bool, String> {
+    restore_addon_from_trash(Path::new(&trash_path)).map_err(|e| e.to_string())?;
+    let _ = app_handle.emit("addon-restored", trash_path);
+    Ok(true)
 }
 
 #[tauri::command]
 pub async fn analyze_addon(
-    app_handle: AppHandle,
+    _app_handle: AppHandle,
     file_path: String,
 ) -> Result<ImportResult, String> {
-    let path = PathBuf::from(&file_path);
-    let cache_dir = get_cache_dir();
+    let temp_root = crate::utils::get_cache_dir().join(format!("analyze_{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&temp_root).map_err(|e| e.to_string())?;
 
-    let result = import_addon_file(&path, &cache_dir).map_err(|e| e.to_string())?;
-
-    Ok(result)
-}
-
-#[tauri::command]
-pub async fn import_addon_files(
-    app_handle: AppHandle,
-    file_paths: Vec<String>,
-) -> Result<Vec<ImportResult>, String> {
-    let mut results = Vec::new();
-    let addons_dir = get_addons_directory(&app_handle)?;
-
-    for file_path in file_paths {
-        let path = PathBuf::from(&file_path);
-        let result = import_addon_file(&path, &addons_dir).map_err(|e| e.to_string())?;
-
-        if result.success {
-            if let Some(addon) = &result.addon {
-                add_addon(&app_handle, addon).map_err(|e| e.to_string())?;
+    let outcome = (|| -> Result<ImportResult, String> {
+        crate::utils::extract_zip_safe(Path::new(&file_path), &temp_root)
+            .map_err(|e| e.to_string())?;
+        let manifests = crate::utils::find_manifest_files(&temp_root).map_err(|e| e.to_string())?;
+        if manifests.is_empty() {
+            return Ok(ImportResult {
+                success: false,
+                addon: None,
+                error: Some("No se encontró ningún manifest.json".to_string()),
+                warnings: Vec::new(),
+            });
+        }
+        for manifest_path in manifests {
+            if let Ok(manifest) = crate::utils::parse_manifest(&manifest_path) {
+                let addon_type = crate::utils::get_addon_type_from_modules(&manifest.modules);
+                let addon = AddonInfo {
+                    id: Uuid::new_v4().to_string(),
+                    name: manifest.header.name.clone(),
+                    version: crate::utils::version_vec_to_string(&manifest.header.version),
+                    uuid: manifest.header.uuid.clone(),
+                    addon_type,
+                    file_path: String::new(),
+                    original_path: Some(file_path.clone()),
+                    is_active: false,
+                    dependencies: manifest
+                        .dependencies
+                        .iter()
+                        .filter(|d| !d.uuid.is_empty())
+                        .map(|d| d.uuid.clone())
+                        .collect(),
+                    min_engine_version: manifest
+                        .header
+                        .min_engine_version
+                        .as_ref()
+                        .map(|v| crate::utils::version_vec_to_string(v)),
+                    source: Some("analyze".to_string()),
+                    manifest_json: serde_json::to_value(&manifest).unwrap_or_default(),
+                    created_at: chrono::Utc::now().to_rfc3339(),
+                    updated_at: chrono::Utc::now().to_rfc3339(),
+                };
+                return Ok(ImportResult {
+                    success: true,
+                    addon: Some(addon),
+                    error: None,
+                    warnings: Vec::new(),
+                });
             }
         }
+        Ok(ImportResult {
+            success: false,
+            addon: None,
+            error: Some("manifest.json inválido".to_string()),
+            warnings: Vec::new(),
+        })
+    })();
 
-        results.push(result);
-    }
-
-    Ok(results)
+    let _ = std::fs::remove_dir_all(&temp_root);
+    outcome
 }
 
 #[tauri::command]
@@ -274,7 +463,9 @@ pub async fn get_addon_details(
     addon_id: String,
 ) -> Result<Option<AddonInfo>, String> {
     let addons = get_all_addons(&app_handle).map_err(|e| e.to_string())?;
-    Ok(addons.into_iter().find(|a| a.id == addon_id))
+    Ok(addons
+        .into_iter()
+        .find(|a| a.id == addon_id || a.uuid == addon_id))
 }
 
 #[tauri::command]
@@ -282,23 +473,26 @@ pub async fn check_dependencies(
     app_handle: AppHandle,
     addon_id: String,
 ) -> Result<DependencyCheckResult, String> {
-    let addons = get_all_addons(&app_handle).map_err(|e| e.to_string())?;
-    let addon = addons.iter().find(|a| a.id == addon_id);
+    let dir = server_dir(&app_handle)?;
+    let installed = scan_installed_addons(&dir);
+    let target = installed
+        .iter()
+        .find(|a| a.uuid == addon_id || a.folder_path == addon_id);
 
-    if let Some(addon) = addon {
+    if let Some(target) = target {
         let mut missing = Vec::new();
         let mut conflicts = Vec::new();
 
-        for dep_uuid in &addon.dependencies {
-            if !addons.iter().any(|a| a.uuid == *dep_uuid && a.is_active) {
+        for dep_uuid in &target.dependencies {
+            if !installed.iter().any(|a| a.uuid == *dep_uuid) {
                 missing.push(dep_uuid.clone());
             }
         }
-
-        // Check for UUID conflicts
-        for other in &addons {
-            if other.id != addon.id && other.uuid == addon.uuid && other.is_active {
-                conflicts.push(other.name.clone());
+        if target.duplicate_uuid {
+            for other in &installed {
+                if other.folder_path != target.folder_path && other.uuid == target.uuid {
+                    conflicts.push(other.folder_name.clone());
+                }
             }
         }
 
@@ -309,40 +503,20 @@ pub async fn check_dependencies(
             conflicting_addons: conflicts,
         })
     } else {
-        Err("Addon not found".to_string())
+        Err("Addon no encontrado".to_string())
     }
 }
 
 #[tauri::command]
 pub async fn scan_addons_directory(app_handle: AppHandle) -> Result<Vec<AddonInfo>, String> {
-    let config = crate::database::get_server_config(&app_handle).map_err(|e| e.to_string())?;
-
-    if config.server_path.is_empty() {
-        return Ok(Vec::new());
-    }
-
-    let server_dir = PathBuf::from(&config.server_path);
-    let mut found_addons = Vec::new();
-
-    // Scan behavior_packs
-    let bp_dir = server_dir.join("behavior_packs");
-    if bp_dir.exists() {
-        let addons = analyze_addon_directory(&bp_dir).map_err(|e| e.to_string())?;
-        found_addons.extend(addons);
-    }
-
-    // Scan resource_packs
-    let rp_dir = server_dir.join("resource_packs");
-    if rp_dir.exists() {
-        let addons = analyze_addon_directory(&rp_dir).map_err(|e| e.to_string())?;
-        for addon in addons {
-            if !found_addons.iter().any(|a| a.uuid == addon.uuid) {
-                found_addons.push(addon);
-            }
+    let dir = server_dir(&app_handle)?;
+    let mut found: Vec<AddonInfo> = Vec::new();
+    for item in scan_installed_addons(&dir) {
+        if !item.uuid.is_empty() && !found.iter().any(|a| a.uuid == item.uuid) {
+            found.push(installed_to_addon(&item));
         }
     }
-
-    Ok(found_addons)
+    Ok(found)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

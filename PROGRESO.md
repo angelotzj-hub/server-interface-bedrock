@@ -33,14 +33,21 @@ Notas reales del Paso 1:
 
 
 ## PASO 2 — Addons
-- [ ] 2a manifest tolerante (BOM/comentarios/comas finales) + resolver nombre
-- [ ] 2b extracción segura (.. / rutas absolutas / symlinks / límites); .mcaddon/.mcpack/.zip
-- [ ] 2c instalar en behavior/resource y activar en mundo por defecto
-- [ ] 2d avisos dependencias / scripts / min_engine
-- [ ] 2e pestaña Instalados (escaneo real, icono, mundos activos, problemas)
-- [ ] 2f actualizar sin duplicar / desinstalar a papelera
-- [ ] 2g backup antes de instalar/actualizar/desinstalar
-- [ ] 2h PRUEBA addon temporal + zips malos + no dañar JSON
+- [x] 2a manifest tolerante (BOM/comentarios/comas finales/versión texto) + resolver nombre desde texts/en_US.lang [Verificada con pruebas unitarias y con 159 manifests reales del servidor: 0 inválidos]
+- [x] 2b extracción segura (.. / rutas absolutas / symlinks / límites); .mcaddon/.mcpack/.zip [Verificada con pruebas: zip con `..` y con ruta absoluta se rechazan; instalación real de .mcaddon con BP+RP]
+- [x] 2c instalar en behavior/resource y activar en mundo por defecto [Verificada con servidor temporal: crea carpetas en behavior_packs/resource_packs y escribe world_*_packs.json con UUID+versión]
+- [x] 2d avisos dependencias / scripts / min_engine [Compilada; aviso de actualización de versión verificado en prueba. Avisos de dependencia/scripts/min_engine no ejercitados en UI]
+- [x] 2e pestaña Instalados (escaneo real, icono, mundos activos, problemas) [Backend verificado con los 159 packs reales; UI compilada pero no pulsada]
+- [x] 2f actualizar sin duplicar / desinstalar a papelera [Actualización verificada en prueba (misma carpeta, JSON con versión nueva); papelera y restauración verificadas; botones de UI no pulsados]
+- [x] 2g backup antes de instalar/actualizar/desinstalar [Implementado: copia el mundo + JSON en cada instalación/actualización y antes de desinstalar; verificado que se crea el respaldo en la prueba]
+- [x] 2h PRUEBA addon temporal + zips malos + no dañar JSON [Verificada: addon temporal install/update/scan/trash/restore; zip sin manifest y zip corrupto fallan; lectura real del servidor sin modificar nada (el mundo real no tenía JSON de packs)]
+
+Notas reales del Paso 2:
+- `manifest.json` reales usan `version` como texto ("3.1.1") y dependencias con `version: "2.1.0"` o `"beta"`: ahora se aceptan ambos formatos.
+- El servidor real tiene 159 packs detectados (84 behavior + 75 resource), todos con manifest válido; sus mundos no tenían `world_*_packs.json` (no había nada activado).
+- Los iconos se muestran con protocolo `asset` limitado en tiempo de ejecución a la carpeta del servidor configurada.
+- La instalación respalda el mundo completo antes de tocar nada; puede tardar si el mundo es grande.
+
 
 ## PASO 3 — Mundos y backups
 - [ ] 3a listar mundos
@@ -65,4 +72,5 @@ Notas reales del Paso 1:
 ## Registro de cambios
 (formato: fecha — paso — qué se hizo — qué quedó sin probar)
 - 2026-12-03 — Paso 1 — Reescritos server.rs y playit.rs (proceso directo, stdio, estados, watchdog, sysinfo, UDP v4/v6, Playit --stdout/claim/túnel, limpieza al cerrar). Frontend: tipos, store, Dashboard con verificación y sin DEMO, PlayitPage con 4 estados reales. — Sin probar: clics en la UI; Playit iniciado desde la app; caso de caída real.
+- 2026-12-03 — Paso 2 — Addons: manifest tolerante (BOM, comentarios, comas finales, versiones texto), extracción segura con límites, instalación real en behavior/resource_packs, activación por UUID+versión en el mundo, actualización sin duplicar, papelera con restaurar, backups previos, avisos de dependencias/scripts/min_engine y pestaña Instalados con datos reales del disco. Pruebas unitarias: 4 pasan (addon temporal, zips malos, traversal, 159 packs reales). — Sin probar: clics de la UI (arrastrar, actualizar, desinstalar), iconos en pantalla y avisos concretos de dependencia/scripts.
 

@@ -94,6 +94,27 @@ pub async fn select_file(
 }
 
 #[tauri::command]
+pub async fn select_addon_files(app_handle: AppHandle) -> Result<Vec<String>, String> {
+    use tauri_plugin_dialog::DialogExt;
+    use tokio::sync::oneshot;
+
+    let (tx, rx) = oneshot::channel::<Vec<String>>();
+    app_handle
+        .dialog()
+        .file()
+        .set_title("Seleccionar addons (.mcaddon, .mcpack, .zip)")
+        .add_filter("Addons de Minecraft", &["mcaddon", "mcpack", "zip"])
+        .pick_files(move |result| {
+            let paths = result
+                .map(|files| files.into_iter().map(|p| p.to_string()).collect())
+                .unwrap_or_default();
+            let _ = tx.send(paths);
+        });
+
+    Ok(rx.await.unwrap_or_default())
+}
+
+#[tauri::command]
 pub async fn select_directory(
     app_handle: AppHandle,
     title: Option<String>,

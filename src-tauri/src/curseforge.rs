@@ -305,20 +305,58 @@ pub async fn curseforge_download_mod(
         .await
         .map_err(|e| e.to_string())?;
 
-    // Install the addon
-    let addons_dir = crate::addons::get_addons_directory(&app_handle).map_err(|e| e.to_string())?;
-    let result = crate::utils::import_addon_file(&downloaded_path, &addons_dir)
+    // Install the addon into the configured Bedrock server
+    let config = crate::database::get_server_config(&app_handle).map_err(|e| e.to_string())?;
+    if config.server_path.trim().is_empty() {
+        return Err("Configura la carpeta del servidor en Configuración".to_string());
+    }
+    let server_dir = std::path::PathBuf::from(&config.server_path);
+    let results = crate::utils::install_addon_archive(&downloaded_path, &server_dir)
         .map_err(|e| e.to_string())?;
 
     // Clean up downloaded file
     let _ = tokio::fs::remove_file(&downloaded_path).await;
 
-    if result.success {
-        if let Some(addon) = &result.addon {
-            crate::database::add_addon(&app_handle, addon).map_err(|e| e.to_string())?;
+    let mut first_addon = None;
+    let mut warnings = Vec::new();
+    let mut any = false;
+    let mut last_error = None;
+    for result in results {
+        any |= result.success;
+        warnings.extend(result.warnings);
+        if !result.success {
+            last_error = result.error;
+        }
+        if let Some(addon) = result.addon {
+            let existing = crate::database::get_all_addons(&app_handle)
+                .unwrap_or_default()
+                .into_iter()
+                .find(|a| a.uuid == addon.uuid);
+            if let Some(mut current) = existing {
+                current.name = addon.name.clone();
+                current.version = addon.version.clone();
+                current.addon_type = addon.addon_type.clone();
+                current.file_path = addon.file_path.clone();
+                current.is_active = addon.is_active;
+                let _ = crate::database::update_addon(&app_handle, &current);
+            } else {
+                let _ = crate::database::add_addon(&app_handle, &addon);
+            }
             let _ = app_handle.emit("addon-installed", addon.clone());
+            if first_addon.is_none() {
+                first_addon = Some(addon);
+            }
         }
     }
 
-    Ok(result)
+    Ok(ImportResult {
+        success: any,
+        addon: first_addon,
+        error: if any {
+            None
+        } else {
+            last_error.or_else(|| Some("No se instaló ningún pack válido".to_string()))
+        },
+        warnings,
+    })
 }
